@@ -1,0 +1,5 @@
+﻿Id,Name,Domain Name / Link Label,Domain Name / Link URL,Domain Name / Secondary Links,Created by / Source,Created by / Name,Created by / Workspace Member,Created by / Context,Account Owner Id,Creation date,Linkedin / Link Label,Linkedin / Link URL,Linkedin / Secondary Links,Address / Address 1,Address / Address 2,Address / City,Address / State,Address / Country,Address / Post Code,Address / Latitude,Address / Longitude
+0c000000-0000-4000-8000-000000000001,Harbor Lane Studio,,https://harborlane.example,[],MANUAL,Morgan Jones,7f000000-0000-4000-8000-000000000001,{},,2025-03-01T10:00:00.000Z,,https://www.linkedin.com/company/harborlane,,12 Harbor Ln,,Austin,TX,United States,78701,,
+0c000000-0000-4000-8000-000000000002,Beacon Dental Group,,https://www.beacondental.example/,,MANUAL,Morgan Jones,7f000000-0000-4000-8000-000000000001,{},,2025-04-02T09:30:00.000Z,,,,,,,,,,,
+0c000000-0000-4000-8000-000000000003,Cedar Hollow Farm,,cedarhollow.example,,MANUAL,Morgan Jones,7f000000-0000-4000-8000-000000000001,{},,2025-05-03T08:00:00.000Z,,,,,,,,,,,
+0c000000-0000-4000-8000-000000000009,Airbnb,,https://airbnb.com,,SYSTEM,System,,{},,2025-01-01T00:00:00.000Z,,,,,,,,,,,

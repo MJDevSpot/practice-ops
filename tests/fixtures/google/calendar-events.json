@@ -1,0 +1,49 @@
+{
+  "kind": "calendar#events",
+  "etag": "\"p32ofplf2fnveo0g\"",
+  "summary": "morgan@example.test",
+  "updated": "2026-11-12T08:00:00.000Z",
+  "timeZone": "America/Chicago",
+  "accessRole": "owner",
+  "nextSyncToken": "CPDAlvWDx70CEPDAlvWDx70CGAU=",
+  "items": [
+    {
+      "kind": "calendar#event", "id": "evt0001", "iCalUID": "evt0001@google.com", "status": "confirmed",
+      "summary": "Acme proposal review", "visibility": "default",
+      "start": { "dateTime": "2026-11-09T10:00:00-06:00" }, "end": { "dateTime": "2026-11-09T11:00:00-06:00" },
+      "organizer": { "email": "morgan@example.test", "self": true },
+      "attendees": [
+        { "email": "morgan@example.test", "self": true, "responseStatus": "accepted" },
+        { "email": "Dana@acme.example", "responseStatus": "accepted" }
+      ]
+    },
+    {
+      "kind": "calendar#event", "id": "evt0002", "iCalUID": "evt0002@google.com", "status": "confirmed",
+      "summary": "Private: doctor with Dana", "visibility": "private",
+      "start": { "dateTime": "2026-11-10T10:00:00-06:00" }, "end": { "dateTime": "2026-11-10T11:00:00-06:00" },
+      "organizer": { "email": "morgan@example.test", "self": true },
+      "attendees": [{ "email": "dana@acme.example" }]
+    },
+    {
+      "kind": "calendar#event", "id": "evt0003", "iCalUID": "evt0003@google.com", "status": "confirmed",
+      "summary": "Coffee with a stranger",
+      "start": { "dateTime": "2026-11-10T12:00:00-06:00" }, "end": { "dateTime": "2026-11-10T12:30:00-06:00" },
+      "organizer": { "email": "stranger@random.example" },
+      "attendees": [{ "email": "stranger@random.example" }, { "email": "morgan@example.test", "self": true }]
+    },
+    {
+      "kind": "calendar#event", "id": "evt0004", "iCalUID": "evt0004@google.com", "status": "cancelled",
+      "summary": "Cancelled sync with Dana",
+      "start": { "dateTime": "2026-11-11T10:00:00-06:00" }, "end": { "dateTime": "2026-11-11T10:30:00-06:00" },
+      "organizer": { "email": "morgan@example.test", "self": true },
+      "attendees": [{ "email": "dana@acme.example" }]
+    },
+    {
+      "kind": "calendar#event", "id": "evt0005", "iCalUID": "evt0005@google.com", "status": "confirmed",
+      "summary": "Board prep with Dana", "visibility": "confidential",
+      "start": { "dateTime": "2026-11-11T14:00:00-06:00" }, "end": { "dateTime": "2026-11-11T15:00:00-06:00" },
+      "organizer": { "email": "morgan@example.test", "self": true },
+      "attendees": [{ "email": "dana@acme.example" }]
+    }
+  ]
+}

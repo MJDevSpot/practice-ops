@@ -1,0 +1,8 @@
+{
+  "error": {
+    "code": 403,
+    "message": "User-rate limit exceeded. Retry after 2026-11-13T17:05:00.000Z",
+    "errors": [{ "message": "User-rate limit exceeded. Retry after 2026-11-13T17:05:00.000Z", "domain": "usageLimits", "reason": "userRateLimitExceeded" }],
+    "status": "PERMISSION_DENIED"
+  }
+}

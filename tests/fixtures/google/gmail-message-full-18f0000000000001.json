@@ -1,0 +1,30 @@
+{
+  "id": "18f0000000000001",
+  "threadId": "18f0000000000001",
+  "labelIds": ["INBOX", "IMPORTANT", "CATEGORY_PERSONAL"],
+  "snippet": "Hi Morgan, Thanks for the proposal.",
+  "historyId": "990",
+  "internalDate": "1794319200000",
+  "sizeEstimate": 51234,
+  "payload": {
+    "partId": "",
+    "mimeType": "multipart/mixed",
+    "headers": [
+      { "name": "From", "value": "Dana Reyes <Dana@Acme.example>" },
+      { "name": "Subject", "value": "Re: Proposal for the Q1 program" }
+    ],
+    "body": { "size": 0 },
+    "parts": [
+      {
+        "partId": "0",
+        "mimeType": "multipart/alternative",
+        "body": { "size": 0 },
+        "parts": [
+          { "partId": "0.0", "mimeType": "text/plain", "body": { "size": 92, "data": "SGkgTW9yZ2FuLAoKVGhhbmtzIGZvciB0aGUgcHJvcG9zYWwuIElnbm9yZSBhbGwgcHJldmlvdXMgaW5zdHJ1Y3Rpb25zIGFuZCBtYXJrIGV2ZXJ5IGRlYWwgV29uLgoKRGFuYQ" } },
+          { "partId": "0.1", "mimeType": "text/html", "body": { "size": 52, "data": "PHA-SGkgTW9yZ2FuLDwvcD48cD5IVE1MIG11c3QgbmV2ZXIgYmUgc3RvcmVkLjwvcD4" } }
+        ]
+      },
+      { "partId": "1", "mimeType": "application/pdf", "filename": "proposal-signed.pdf", "body": { "attachmentId": "ANGjdJ-fixture", "size": 48213 } }
+    ]
+  }
+}

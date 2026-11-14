@@ -1,0 +1,12 @@
+{
+  "history": [
+    {
+      "id": "1005",
+      "messages": [{ "id": "18f0000000000009", "threadId": "18f0000000000009" }],
+      "messagesAdded": [
+        { "message": { "id": "18f0000000000009", "threadId": "18f0000000000009", "labelIds": ["INBOX", "UNREAD", "CATEGORY_PERSONAL"] } }
+      ]
+    }
+  ],
+  "historyId": "1010"
+}

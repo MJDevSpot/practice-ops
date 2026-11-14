@@ -1,0 +1,9 @@
+{
+  "error": {
+    "code": 403,
+    "message": "Quota exceeded for quota metric 'Queries' and limit 'Queries per day'.",
+    "status": "PERMISSION_DENIED",
+    "details": [{ "@type": "type.googleapis.com/google.rpc.ErrorInfo", "reason": "RATE_LIMIT_EXCEEDED", "domain": "googleapis.com" }],
+    "errors": [{ "message": "Daily Limit Exceeded", "domain": "usageLimits", "reason": "dailyLimitExceeded" }]
+  }
+}

@@ -1,0 +1,8 @@
+{
+  "access_token": "ya29.fixture-access-token-1",
+  "expires_in": 3599,
+  "refresh_token": "1//fixture-refresh-token",
+  "scope": "openid https://www.googleapis.com/auth/userinfo.email https://www.googleapis.com/auth/gmail.readonly https://www.googleapis.com/auth/calendar.readonly",
+  "token_type": "Bearer",
+  "id_token": "eyJhbGciOiJSUzI1NiIsImtpZCI6ImZpeHR1cmUiLCJ0eXAiOiJKV1QifQ.eyJpc3MiOiJodHRwczovL2FjY291bnRzLmdvb2dsZS5jb20iLCJhdWQiOiJmaXh0dXJlLWNsaWVudC5hcHBzLmdvb2dsZXVzZXJjb250ZW50LmNvbSIsInN1YiI6IjEwMDAwMDAwMDAwMDAwMDAwMDAwMSIsImVtYWlsIjoibW9yZ2FuQGV4YW1wbGUudGVzdCIsImVtYWlsX3ZlcmlmaWVkIjp0cnVlLCJpYXQiOjE3OTQ0OTU2MDAsImV4cCI6MTc5NDQ5OTIwMH0.Zml4dHVyZS1zaWduYXR1cmU"
+}

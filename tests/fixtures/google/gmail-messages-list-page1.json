@@ -1,0 +1,10 @@
+{
+  "messages": [
+    { "id": "18f0000000000001", "threadId": "18f0000000000001" },
+    { "id": "18f0000000000002", "threadId": "18f0000000000002" },
+    { "id": "18f0000000000003", "threadId": "18f0000000000003" },
+    { "id": "18f0000000000004", "threadId": "18f0000000000004" }
+  ],
+  "nextPageToken": "page-token-2",
+  "resultSizeEstimate": 8
+}

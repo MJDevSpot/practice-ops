@@ -1,0 +1,101 @@
+@import 'tailwindcss';
+
+/* Brand tokens. Navy carries structure and all text; Sky marks AI-supported work;
+   Gold marks human decisions and nothing else; Signal red is functional only (errors, negative margin). */
+@theme {
+  --color-navy: #173a52;
+  --color-navy-deep: #102b3e;
+  --color-navy-soft: #24506f;
+  --color-sky: #65b5dc;
+  --color-sky-wash: #e4f1f8;
+  --color-cloud: #faf7ef;
+  --color-cloud-deep: #f1ecdf;
+  --color-gold: #f2bc4d;
+  --color-gold-wash: #fdf3d9;
+  --color-signal: #a4372b;
+  --color-signal-wash: #f8e9e6;
+  --color-surface: #ffffff;
+  --color-rail: #173a52;
+  --color-ink: #173a52;
+  --color-ink-soft: #4d6677;
+  --color-rule: #dfdacb;
+  --color-rule-soft: #ece8dc;
+
+  --font-display: 'Overpass Variable', Overpass, Arial, Helvetica, sans-serif;
+  --font-sans: 'Source Sans 3 Variable', 'Source Sans 3', Arial, Helvetica, sans-serif;
+
+  --shadow-card: 0 1px 0 rgb(23 58 82 / 0.04), 0 1px 3px rgb(23 58 82 / 0.06);
+  --shadow-pop: 0 12px 40px rgb(16 43 62 / 0.22), 0 2px 6px rgb(16 43 62 / 0.12);
+
+  --animate-rise: rise 0.18s cubic-bezier(0.2, 0.7, 0.2, 1);
+  --animate-fade: fade 0.14s ease-out;
+  @keyframes rise { from { opacity: 0; transform: translateY(6px) scale(0.985); } to { opacity: 1; transform: none; } }
+  @keyframes fade { from { opacity: 0; } to { opacity: 1; } }
+}
+
+/* Dark theme: the same tokens, re-pointed. Navy lightens so buttons stand off the surface; Gold and Sky keep their meaning. */
+:root[data-theme='dark'] {
+  --color-navy: #2b6189;
+  --color-navy-soft: #36749f;
+  --color-sky-wash: #16405a;
+  --color-cloud: #0c1f2d;
+  --color-cloud-deep: #1a384c;
+  --color-gold-wash: #453815;
+  --color-signal: #ea9085;
+  --color-signal-wash: #47221e;
+  --color-surface: #122b3c;
+  --color-rail: #081724;
+  --color-ink: #e8eff4;
+  --color-ink-soft: #9fb5c4;
+  --color-rule: #2a4b62;
+  --color-rule-soft: #203e53;
+  --shadow-card: 0 1px 0 rgb(0 0 0 / 0.2), 0 1px 3px rgb(0 0 0 / 0.3);
+  --shadow-pop: 0 12px 40px rgb(0 0 0 / 0.55), 0 2px 6px rgb(0 0 0 / 0.4);
+  color-scheme: dark;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme='light']) {
+    --color-navy: #2b6189;
+    --color-navy-soft: #36749f;
+    --color-sky-wash: #16405a;
+    --color-cloud: #0c1f2d;
+    --color-cloud-deep: #1a384c;
+    --color-gold-wash: #453815;
+    --color-signal: #ea9085;
+    --color-signal-wash: #47221e;
+    --color-surface: #122b3c;
+    --color-rail: #081724;
+    --color-ink: #e8eff4;
+    --color-ink-soft: #9fb5c4;
+    --color-rule: #2a4b62;
+    --color-rule-soft: #203e53;
+    --shadow-card: 0 1px 0 rgb(0 0 0 / 0.2), 0 1px 3px rgb(0 0 0 / 0.3);
+    --shadow-pop: 0 12px 40px rgb(0 0 0 / 0.55), 0 2px 6px rgb(0 0 0 / 0.4);
+    color-scheme: dark;
+  }
+}
+
+:root[data-theme='dark'] .logo-dark { filter: brightness(0) invert(1); }
+@media (prefers-color-scheme: dark) { :root:not([data-theme='light']) .logo-dark { filter: brightness(0) invert(1); } }
+
+html { background: var(--color-cloud); color: var(--color-ink); font-family: var(--font-sans); font-size: 16px; -webkit-font-smoothing: antialiased; }
+body { min-height: 100dvh; }
+h1, h2, h3 { font-family: var(--font-display); font-weight: 800; letter-spacing: -0.012em; }
+.num { font-variant-numeric: tabular-nums; }
+:focus-visible { outline: 2px solid var(--color-navy); outline-offset: 2px; border-radius: 4px; }
+::selection { background: var(--color-sky-wash); }
+
+@layer components {
+  .field {
+    @apply h-10 w-full rounded-md border border-rule bg-surface px-3 text-[15px] text-ink placeholder:text-ink-soft/70
+      transition-colors hover:border-ink/40 focus:border-ink focus:outline-none focus:ring-2 focus:ring-ink/15;
+  }
+  .label { @apply mb-1 block text-[13px] font-semibold text-ink-soft; }
+  .th { @apply px-4 py-2.5 text-left text-[12px] font-semibold uppercase tracking-wider text-ink-soft; }
+  .td { @apply px-4 py-3 align-middle text-[15px]; }
+  .row { @apply border-t border-rule-soft transition-colors hover:bg-cloud/70; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
+}

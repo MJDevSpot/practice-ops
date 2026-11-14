@@ -1,0 +1,12 @@
+﻿Id,Title,Body / BlockNote,Body / Markdown,Body / TipTap,Created by / Source,Created by / Name,Created by / Workspace Member,Created by / Context,Creation date
+0b000000-0000-4000-8000-000000000001,Kickoff call notes,"[{""type"":""paragraph"",""content"":""ignored, BlockNote""}]","## Kickoff
+
+Agreed scope, a ""soft"" start in January, and weekly check-ins.
+- Owner: Ada
+- Budget: $12,000","{""type"":""doc"",""ignored"":true}",MANUAL,Morgan Jones,7f000000-0000-4000-8000-000000000001,{},2026-10-01T14:00:00.000Z
+0b000000-0000-4000-8000-000000000002,Note on a deal that did not import,"[{""type"":""paragraph"",""content"":""ignored, BlockNote""}]",Follow up.,"{""type"":""doc"",""ignored"":true}",MANUAL,Morgan Jones,7f000000-0000-4000-8000-000000000001,{},2026-10-02T14:00:00.000Z
+0b000000-0000-4000-8000-000000000003,Note with no target,"[{""type"":""paragraph"",""content"":""ignored, BlockNote""}]",Nothing to attach this to.,"{""type"":""doc"",""ignored"":true}",MANUAL,Morgan Jones,7f000000-0000-4000-8000-000000000001,{},2026-10-03T14:00:00.000Z
+0b000000-0000-4000-8000-000000000004,,"[{""type"":""paragraph"",""content"":""ignored, BlockNote""}]","Bea asked for **two** quotes.
+One for each office.","{""type"":""doc"",""ignored"":true}",MANUAL,Morgan Jones,7f000000-0000-4000-8000-000000000001,{},2026-10-04T14:00:00.000Z
+0b000000-0000-4000-8000-000000000009,Sample note,"[{""type"":""paragraph"",""content"":""ignored, BlockNote""}]",Twenty sample data.,"{""type"":""doc"",""ignored"":true}",SYSTEM,System,,{},2025-01-01T00:00:00.000Z
+0b000000-0000-4000-8000-00000000000a,Note on the sample company,"[{""type"":""paragraph"",""content"":""ignored, BlockNote""}]",Only targets sample data.,"{""type"":""doc"",""ignored"":true}",MANUAL,Morgan Jones,7f000000-0000-4000-8000-000000000001,{},2026-10-05T14:00:00.000Z
