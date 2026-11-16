@@ -30,6 +30,24 @@ export default function proxy(req: NextRequest, ev: Parameters<typeof withClerk>
   if (!policy.allowed && !req.nextUrl.pathname.startsWith('/api/health')) {
     return new NextResponse(`Practice Ops is not available on this deployment (${policy.reason}).`, { status: 503 });
   }
+  // The client portal lives on its own host so a staff session and a client session never share a page.
+  // On that host nothing but the portal exists; on every other host the portal does not exist.
+  const portalHost = process.env.OPS_PORTAL_HOST;
+  if (portalHost) {
+    const host = (req.headers.get('host') ?? '').split(':')[0];
+    const path = req.nextUrl.pathname;
+    if (host === portalHost) {
+      if (path === '/') return NextResponse.redirect(new URL('/portal', req.url));
+      if (!path.startsWith('/portal') && !path.startsWith('/sign-in') && !path.startsWith('/api/health')) return new NextResponse('Not found', { status: 404 });
+    } else if (path.startsWith('/portal')) {
+      return new NextResponse('Not found', { status: 404 });
+    }
+  }
+  // The marketing links host (go.example.com) serves only the public surface: links, unsubscribe, preferences, webhooks.
+  const linksHost = process.env.OPS_LINKS_HOST;
+  if (linksHost && (req.headers.get('host') ?? '').split(':')[0] === linksHost && !req.nextUrl.pathname.startsWith('/p/')) {
+    return new NextResponse('Not found', { status: 404 });
+  }
   return hasClerk ? withClerk(req, ev) : withoutClerk(req);
 }
 

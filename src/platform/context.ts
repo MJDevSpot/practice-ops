@@ -11,7 +11,7 @@ export interface Actor {
   grants: Map<PermissionKey, Scope>;
 }
 
-export type Channel = 'Screen' | 'MCP' | 'API' | 'Job';
+export type Channel = 'Screen' | 'MCP' | 'API' | 'Job' | 'Portal';
 
 /** Everything a service call needs to know about who is asking and through which door. */
 export interface Ctx {

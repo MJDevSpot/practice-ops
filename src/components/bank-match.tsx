@@ -10,7 +10,7 @@ import { Button } from './ui';
 export interface BankOptions { contracts: { Id: string; Name: string }[]; reasons: string[] }
 export interface BankTxn {
   Id: string; Amount: number; Counterparty: string | null; MatchStatus: string; Status: string;
-  suggestion: { contractId?: string; expenseId?: string; reason?: string; label: string; why: string } | null;
+  suggestion: { contractId?: string; expenseId?: string; invoiceId?: string; reason?: string; label: string; why: string } | null;
 }
 
 export function SyncBankButton({ configured }: { configured: boolean }) {
@@ -45,10 +45,14 @@ export function MatchControl({ txn, options, canMatch }: { txn: BankTxn; options
   return (
     <div className="flex flex-wrap items-center justify-end gap-2">
       {txn.suggestion && !target && (
-        <Button size="sm" variant="decision" disabled={pending} title={txn.suggestion.why}
-          onClick={() => go(matchTransactionAction({ transaction: txn.Id, contract: txn.suggestion!.contractId, expense: txn.suggestion!.expenseId, reason: txn.suggestion!.reason, remember: !!txn.suggestion!.reason && !!txn.Counterparty }), 'Matched')}>
-          {txn.suggestion.label}
-        </Button>
+        <div className="flex flex-col items-end gap-1">
+          <Button size="sm" variant="decision" disabled={pending} title={txn.suggestion.why}
+            onClick={() => go(matchTransactionAction({ transaction: txn.Id, contract: txn.suggestion!.contractId, expense: txn.suggestion!.expenseId, reason: txn.suggestion!.reason, invoice: txn.suggestion!.invoiceId,
+              ...(txn.suggestion!.invoiceId ? {} : { remember: !!txn.suggestion!.reason && !!txn.Counterparty }) }), 'Matched')}>
+            {txn.suggestion.label}
+          </Button>
+          <span className="max-w-64 text-right text-[12px] text-ink-soft">{txn.suggestion.why}</span>
+        </div>
       )}
       <select className="field h-8 w-48 text-[13px]" aria-label="Match to" value={target} onChange={(e) => setTarget(e.target.value)}>
         <option value="">{txn.suggestion ? 'Something else…' : 'Match to…'}</option>

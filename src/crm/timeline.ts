@@ -6,7 +6,18 @@ import { OBJECTS } from '../platform/objects';
 import * as rec from '../platform/records';
 import { redact } from './scope';
 
-export interface TimelineItem { kind: 'activity' | 'stage'; id: string; at: string; record: Row }
+export interface TimelineItem { kind: 'activity' | 'stage' | (string & {}); id: string; at: string; record: Row }
+
+/**
+ * Another module's items on a timeline (Phase 2: marketing sends). A source returns up to `limit` items older than the
+ * cursor, newest first, already permission-checked and redacted for the caller; [] when the caller may not see them.
+ */
+export type TimelineSource = (ctx: Ctx, input: { type: 'Contact' | 'Account' | 'Deal'; id: string; before: { at: string; id: string } | null; limit: number }) => Promise<TimelineItem[]>;
+const SOURCES = new Map<string, TimelineSource>();
+/** Registers a timeline source under a unique name (registering the same name again replaces it). */
+export function registerTimelineSource(name: string, fn: TimelineSource): void {
+  SOURCES.set(name, fn);
+}
 
 const ISO = (c: string) => `to_char(${c} at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')`;
 const AT_ACTIVITY = ISO('coalesce("start_at", "completed_at", "created_date")');
@@ -52,16 +63,20 @@ export async function timeline(ctx: Ctx, input: { type: 'Contact' | 'Account' | 
       and "id" in (select "activity_id" from "activity_link" where not "is_deleted" and (${sql.join(arms, sql` or `)}))
       ${after(sql.raw(AT_ACTIVITY))}
     order by at desc, "id" collate "C" desc limit ${limit + 1}`);
-  const found: { kind: 'activity' | 'stage'; id: string; at: string }[] = acts.map((r) => ({ kind: 'activity', id: r.id, at: r.at }));
+  const found: { kind: TimelineItem['kind']; id: string; at: string; item?: TimelineItem }[] = acts.map((r) => ({ kind: 'activity', id: r.id, at: r.at }));
   if (input.type === 'Deal') {
     const stages = await rows<{ id: string; at: string }>(ctx.db, sql`select "id", ${sql.raw(ISO('"changed_at"'))} as at from "deal_stage_history"
       where "deal_id" = ${input.id} ${after(sql.raw(ISO('"changed_at"')))} order by at desc, "id" collate "C" desc limit ${limit + 1}`);
     found.push(...stages.map((r) => ({ kind: 'stage' as const, id: r.id, at: r.at })));
   }
+  for (const src of SOURCES.values()) {
+    for (const item of await src(ctx, { type: input.type, id: input.id, before: cur, limit: limit + 1 })) found.push({ kind: item.kind, id: item.id, at: item.at, item });
+  }
   found.sort((a, b) => (a.at !== b.at ? (a.at < b.at ? 1 : -1) : a.id < b.id ? 1 : a.id > b.id ? -1 : 0));
   const page = found.slice(0, limit);
   const items: TimelineItem[] = [];
   for (const f of page) {
+    if (f.item) { items.push(f.item); continue; }
     const name = f.kind === 'activity' ? 'Activity' : 'DealStageHistory';
     const raw = await rec.loadRaw(ctx, OBJECTS[name]!, f.id, { unscoped: true });
     if (raw) items.push({ kind: f.kind, id: f.id, at: f.at, record: redact(ctx, name, raw) });

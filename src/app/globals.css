@@ -12,6 +12,7 @@
   --color-cloud-deep: #f1ecdf;
   --color-gold: #f2bc4d;
   --color-gold-wash: #fdf3d9;
+  --color-on-gold: #102b3e; /* text on a Gold fill; stays dark in both themes */
   --color-signal: #a4372b;
   --color-signal-wash: #f8e9e6;
   --color-surface: #ffffff;

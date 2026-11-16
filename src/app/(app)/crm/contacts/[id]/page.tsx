@@ -2,6 +2,8 @@ import { notFound } from 'next/navigation';
 import { screenCtx } from '@/auth/session';
 import { Discussion, Properties, RecordColumns, RelatedList, Section, Timeline } from '@/components/crm/panels';
 import { contactDeals } from '@/components/crm/record-logic';
+import { ContactP3Panel } from '@/components/marketing/contact-p3-panel';
+import { ContactTextPanel } from '@/components/marketing/texts/contact-text-panel';
 import { PageHeader, RecordLink, StatusBadge } from '@/components/ui';
 import { fmtMoney } from '@/platform/money';
 import { has, OpsError, records } from '@/services';
@@ -34,6 +36,8 @@ export default async function ContactPage({ params, searchParams }: { params: Pr
           ]} />}
         center={<Timeline ctx={ctx} target={target} before={before} href={href} />}
         right={<>
+          <ContactP3Panel id={id} />
+          <ContactTextPanel id={id} />
           <Section title="Deals">
             <RelatedList empty="No deals involve this contact.">
               {deals.map((d) => (

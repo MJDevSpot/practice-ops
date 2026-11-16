@@ -6,9 +6,11 @@ import { col } from '../platform/fields';
 import { looksLikeId } from '../platform/ids';
 import * as ledger from '../platform/ledger';
 import { OBJECTS } from '../platform/objects';
-import { assertReadable, canSee, create, loadRaw, query, registerHooks, resolve, rowScope, update } from '../platform/records';
+import { assertReadable, canSee, create, get, loadRaw, query, registerHooks, resolve, rowScope, update } from '../platform/records';
 import { FORECAST_CATEGORIES, type ForecastCategory } from './objects';
+import { dealRelated } from './quotes';
 import { redact } from './scope';
+import { timeline, type TimelineItem } from './timeline';
 
 /**
  * Deals, pipelines and stage history (package 1.1). Registers the Deal and PipelineStage hooks at module load:
@@ -249,4 +251,111 @@ export async function dealHistory(ctx: Ctx, deal: string): Promise<Row[]> {
     for (const n of ['MinutesInFromStage', 'Amount']) if (r[n] != null) r[n] = Number(r[n]);
     return redact(ctx, 'DealStageHistory', r);
   });
+}
+
+export interface PanelTask { id: string; subject: string; dueDate: string | null; ownerId: string | null; ownerName: string | null }
+export type PanelItem =
+  | { kind: 'activity'; id: string; at: string; type: string; subject: string; status: string | null; snippet: string | null; ownerId: string | null; ownerName: string | null; source: string | null }
+  | { kind: 'stage'; id: string; at: string; from: string | null; to: string | null };
+export interface DealPanel {
+  deal: Row & { StageName: string | null; OwnerName: string | null };
+  lines: Row[];
+  /** Cents, the sum of line totals; null without money.viewRevenue. */
+  total: number | null;
+  quotes: Row[];
+  account: { Id: string; Name: string } | null;
+  contacts: { Id: string; ContactId: string; Name: string; Role: string | null; Email: string | null; Phone: string | null }[];
+  /** The deal's open tasks, soonest due first. */
+  tasks: PanelTask[];
+  /** The latest timeline items other than open tasks, newest first, at most PANEL_ACTIVITY_LIMIT. */
+  activity: PanelItem[];
+  hasMore: boolean;
+  canManage: boolean;
+  canMove: boolean;
+}
+
+export const PANEL_ACTIVITY_LIMIT = 10;
+/** Timeline pages scanned for open tasks (100 items each), so an old open task still shows. */
+const PANEL_TASK_PAGES = 5;
+
+const text = (v: unknown): string | null => (typeof v === 'string' && v !== '' ? v : null);
+
+/**
+ * Everything the deal side panel shows, in one call over the permission-aware services (records, scope helper,
+ * quotes, timeline). Needs crm.view (else PERMISSION_DENIED); a deal outside the caller's row scope is NOT_FOUND.
+ * Priced fields are absent without money.viewRevenue; activity text is whatever markPrivate left readable.
+ */
+export async function dealPanel(ctx: Ctx, dealId: string): Promise<DealPanel> {
+  need(ctx, 'crm.view', 'view deals');
+  const d = redact(ctx, 'Deal', await get(ctx, 'Deal', dealId)); // NOT_FOUND outside the caller's scope
+  const id = d.Id as string;
+  const related = await dealRelated(ctx, id);
+  const people = new Map<string, string>(); // user Id to name
+  const lookups = async (ids: unknown[]) => {
+    const want = [...new Set(ids.filter((x): x is string => typeof x === 'string' && x !== '' && !people.has(x)))];
+    if (!want.length) return;
+    try {
+      for (const u of (await query(ctx, 'User', { where: [{ field: 'Id', op: 'in', value: want }], fields: ['Name'], limit: 200 })).records) people.set(u.Id as string, String(u.Name ?? ''));
+    } catch { /* names are a nicety */ }
+  };
+  const readOrNull = async (obj: string, ref: unknown): Promise<Row | null> => (typeof ref === 'string' && ref ? get(ctx, obj, ref).catch(() => null) : null);
+
+  const [stage, account, primary] = await Promise.all([readOrNull('PipelineStage', d.StageId), readOrNull('Account', d.AccountId), readOrNull('Contact', d.PrimaryContactId)]);
+  const stageNames = new Map<string, string>();
+  if (stage) stageNames.set(stage.Id as string, String(stage.Name));
+
+  // Contacts on the deal with role, email and phone; the primary contact leads when it has no DealContact row.
+  const contactRows = await Promise.all(related.contacts.map(async (c) => ({ c, row: await readOrNull('Contact', c.ContactId) })));
+  const contacts: DealPanel['contacts'] = contactRows.map(({ c, row }) => ({
+    Id: c.Id as string, ContactId: c.ContactId as string, Name: String(row?.Name ?? c.Name ?? 'Contact'), Role: text(c.Role), Email: text(row?.Email), Phone: text(row?.Phone) ?? text(row?.MobilePhone),
+  }));
+  if (primary && !contacts.some((c) => c.ContactId === primary.Id)) {
+    contacts.unshift({ Id: primary.Id as string, ContactId: primary.Id as string, Name: String(primary.Name ?? 'Contact'), Role: 'Primary contact', Email: text(primary.Email), Phone: text(primary.Phone) ?? text(primary.MobilePhone) });
+  }
+
+  // Open tasks first, then the latest timeline items. Items come from the timeline, so row scope and privacy are its.
+  const openTasks: Row[] = [];
+  const recent: TimelineItem[] = [];
+  let before: string | undefined;
+  let more = false;
+  for (let page = 0; page < PANEL_TASK_PAGES; page++) {
+    const t = await timeline(ctx, { type: 'Deal', id, before, limit: 100 });
+    for (const i of t.items) {
+      if (i.kind === 'activity' && i.record.Type === 'Task' && i.record.Status === 'Open') openTasks.push({ ...i.record, Id: i.id });
+      else if (recent.length < PANEL_ACTIVITY_LIMIT) recent.push(i);
+      else more = true;
+    }
+    if (!t.next) break;
+    before = t.next;
+    more = true;
+  }
+  openTasks.sort((a, b) => {
+    const x = text(a.DueDate), y = text(b.DueDate);
+    return x && y ? (x < y ? -1 : x > y ? 1 : 0) : x ? -1 : y ? 1 : 0;
+  });
+  await lookups([d.OwnerId, ...openTasks.map((t) => t.OwnerId), ...recent.map((i) => i.record.OwnerId)]);
+  const person = (v: unknown) => (typeof v === 'string' ? people.get(v) ?? null : null);
+
+  const tasks: PanelTask[] = openTasks.map((t) => ({ id: t.Id as string, subject: String(t.Name ?? ''), dueDate: text(t.DueDate), ownerId: text(t.OwnerId), ownerName: person(t.OwnerId) }));
+  for (const i of recent) {
+    if (i.kind !== 'stage') continue;
+    for (const s of [i.record.FromStageId, i.record.ToStageId]) {
+      if (typeof s !== 'string' || stageNames.has(s)) continue;
+      const row = await readOrNull('PipelineStage', s);
+      if (row) stageNames.set(s, String(row.Name));
+    }
+  }
+  const activity: PanelItem[] = recent.map((i) => i.kind === 'stage'
+    ? { kind: 'stage' as const, id: i.id, at: i.at, from: stageNames.get(i.record.FromStageId as string) ?? null, to: stageNames.get(i.record.ToStageId as string) ?? null }
+    : { kind: 'activity' as const, id: i.id, at: i.at, type: String(i.record.Type ?? ''), subject: String(i.record.Name ?? ''), status: text(i.record.Status), snippet: text(i.record.Body) ?? text(i.record.Snippet), ownerId: text(i.record.OwnerId), ownerName: person(i.record.OwnerId), source: text(i.record.Source) });
+
+  return {
+    deal: { ...d, StageName: stage ? String(stage.Name) : null, OwnerName: person(d.OwnerId) },
+    lines: related.lines,
+    total: has(ctx, 'money.viewRevenue') ? related.lines.reduce((n, l) => n + Number(l.TotalPrice ?? 0), 0) : null,
+    quotes: related.quotes.map(({ lines: _lines, ...q }) => q),
+    account: account ? { Id: account.Id as string, Name: String(account.Name) } : null,
+    contacts, tasks, activity, hasMore: more,
+    canManage: has(ctx, 'crm.manage'), canMove: has(ctx, 'crm.manageDeals'),
+  };
 }

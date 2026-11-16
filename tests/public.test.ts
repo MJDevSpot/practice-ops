@@ -4,6 +4,8 @@ import { decryptSecret, encryptSecret } from '../src/public/crypto';
 import { hit, pruneRateLimits } from '../src/public/ratelimit';
 import { assertPublicSecrets, clientIp, publicRoute } from '../src/public/route';
 import { signToken, verifyToken } from '../src/public/tokens';
+import { sql } from 'drizzle-orm';
+import { rows } from '../src/db/client';
 import { world, type World } from './helpers';
 
 const key = () => randomBytes(32).toString('base64');
@@ -246,6 +248,13 @@ describe('publicRoute', () => {
     expect(body.ok).toBe(false);
     expect(body.error.code).toBe('RATE_LIMITED');
     expect((await route(req({ 'x-forwarded-for': '5.5.5.5' }))).status).toBe(200);
+    const stored = await rows<{ bucket: string }>(w.handle.db, sql`select "bucket" from "rate_limit" where "bucket" like 'pr-limit:%'`);
+    expect(stored.length).toBe(2);
+    for (const r of stored) {
+      expect(r.bucket).not.toContain('4.4.4.4');
+      expect(r.bucket).not.toContain('5.5.5.5');
+      expect(r.bucket).toMatch(/^pr-limit:[0-9a-f]{32}$/);
+    }
   });
 
   it('turns a thrown OpsError into the error envelope without a stack', async () => {

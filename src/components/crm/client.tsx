@@ -30,7 +30,7 @@ export function LogActivityForm({ target }: { target: Target }) {
       <div role="radiogroup" aria-label="Activity type" className="flex flex-wrap gap-1.5">
         {TYPES.map((t) => (
           <button key={t} type="button" role="radio" aria-checked={type === t} onClick={() => setType(t)}
-            className={`h-8 rounded-md border px-3 text-[13px] font-semibold ${type === t ? 'border-navy bg-navy text-white' : 'border-rule bg-surface text-ink hover:border-ink/40'}`}>{t}</button>
+            className={`h-8 rounded-md border px-3 text-[13px] font-semibold ${type === t ? 'border-ink bg-navy text-white' : 'border-rule bg-surface text-ink hover:border-ink/40'}`}>{t}</button>
         ))}
       </div>
       <div>

@@ -3,7 +3,7 @@
 import { revalidatePath } from 'next/cache';
 import { screenCtx } from '@/auth/session';
 import { OpsError, type Ctx } from '@/services';
-import { contactChoices, moveDealFor } from './board';
+import { contactChoices, moveDealFor, panelFor } from './board';
 
 export type Result<T = unknown> =
   | { ok: true; data: T }
@@ -27,6 +27,9 @@ export async function moveDealAction(input: { deal: string; stage: string; value
   if (r.ok) revalidatePath('/crm/pipeline');
   return r;
 }
+
+/** The deal side panel's data in one call. PERMISSION_DENIED or NOT_FOUND come back as an error the panel can show. */
+export const dealPanelAction = async (deal: string) => run((c) => panelFor(c, deal));
 
 /** Contacts for the "primary contact" choice in the missing-fields form. */
 export const contactChoicesAction = async () => run((c) => contactChoices(c));

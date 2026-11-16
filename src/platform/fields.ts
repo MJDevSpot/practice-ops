@@ -23,6 +23,8 @@ export interface FieldDef {
   secret?: boolean;
   default?: unknown;
   system?: boolean;
+  /** Text and LongText only: maximum characters (defaults 500 and 20,000). */
+  maxLength?: number;
 }
 
 type Opts = Omit<FieldDef, 'kind'>;
@@ -55,7 +57,8 @@ export interface ObjectDef {
   table: string;
   label: string;
   plural: string;
-  group: 'Core' | 'Commercial' | 'Delivery' | 'Financial' | 'Board' | 'Integration' | 'Collaboration' | 'Platform' | 'CRM';
+  group: 'Core' | 'Commercial' | 'Delivery' | 'Financial' | 'Board' | 'Integration' | 'Collaboration' | 'Platform' | 'CRM' | 'Marketing' | 'Automation'
+    | 'Reports';
   fields: Record<string, FieldDef>;
   /** Permission to read rows; null means any signed-in user. */
   read: PermissionKey | null;

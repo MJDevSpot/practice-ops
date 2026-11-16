@@ -1,7 +1,7 @@
 'use client';
 
 import { Command } from 'cmdk';
-import { Building2, ChartLine, Handshake, Clock, CornerDownLeft, FileText, FolderKanban, House, Monitor, Moon, Play, Search, Settings, Square, SquareKanban, Sun, X } from 'lucide-react';
+import { Building2, ChartLine, Handshake, Clock, CornerDownLeft, FileText, FolderKanban, House, Mail, Monitor, Moon, Play, Receipt, Search, Settings, Square, SquareKanban, Sun, X } from 'lucide-react';
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, useTransition } from 'react';
@@ -23,13 +23,27 @@ function setTheme(t: Theme) {
 }
 const subscribeTheme = (l: () => void) => { themeListeners.add(l); return () => { themeListeners.delete(l); }; };
 
-export function ThemeToggle() {
+/** Light, dark or match device. `page` draws it with theme tokens for use outside the navy sidebar, with text labels. */
+export function ThemeToggle({ tone = 'sidebar' }: { tone?: 'sidebar' | 'page' }) {
   const theme = useSyncExternalStore(subscribeTheme, readTheme, () => 'auto' as Theme);
+  if (tone === 'page') {
+    return (
+      <div className="flex flex-wrap gap-2" role="radiogroup" aria-label="Theme">
+        {THEMES.map(([value, label, Icon]) => (
+          <button key={value} type="button" role="radio" aria-checked={theme === value} onClick={() => setTheme(value)}
+            className={cx('flex h-10 items-center gap-2 rounded-md border px-3.5 text-[15px] font-semibold transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ink',
+              theme === value ? 'border-ink bg-surface text-ink ring-1 ring-ink' : 'border-rule bg-surface text-ink-soft hover:border-ink/40 hover:text-ink')}>
+            <Icon className="size-4" aria-hidden />{label}
+          </button>
+        ))}
+      </div>
+    );
+  }
   return (
     <div className="mt-3 flex gap-1" role="radiogroup" aria-label="Theme">
       {THEMES.map(([value, label, Icon]) => (
         <button key={value} type="button" role="radio" aria-checked={theme === value} aria-label={label} title={label} onClick={() => setTheme(value)}
-          className={cx('flex h-7 w-9 items-center justify-center rounded transition-colors', theme === value ? 'bg-white/[0.16] text-white' : 'text-white/60 hover:bg-white/[0.08] hover:text-white')}>
+          className={cx('flex h-7 w-9 items-center justify-center rounded transition-colors', theme === value ? 'bg-[#fff]/[0.16] text-white' : 'text-white/60 hover:bg-[#fff]/[0.08] hover:text-white')}>
           <Icon className="size-4" aria-hidden />
         </button>
       ))}
@@ -53,10 +67,14 @@ export function useAct() {
   }, [toast]);
 }
 
+/** Pages that use the whole width instead of the 1180px column (side padding stays). A page opts out by listing its path here. */
+const FULL_WIDTH = ['/crm/pipeline'];
+
 const NAV = [
   { href: '/', label: 'Home', icon: House }, { href: '/time', label: 'Time', icon: Clock }, { href: '/board', label: 'Board', icon: SquareKanban },
   { href: '/projects', label: 'Projects', icon: FolderKanban }, { href: '/contracts', label: 'Contracts', icon: FileText }, { href: '/accounts', label: 'Accounts', icon: Building2 },
-  { href: '/crm', label: 'CRM', icon: Handshake },
+  { href: '/crm', label: 'CRM', icon: Handshake }, { href: '/marketing', label: 'Marketing', icon: Mail },
+  { href: '/expenses', label: 'Expenses', icon: Receipt },
   { href: '/financials', label: 'Financials', icon: ChartLine }, { href: '/settings', label: 'Settings', icon: Settings },
 ];
 
@@ -100,7 +118,7 @@ export function Shell({ user, period, timer, data, devUsers, signOut, children }
           <nav className="flex-1 space-y-0.5 px-3" aria-label="Main">
             {NAV.map((n) => (
               <Link key={n.href} href={n.href} aria-current={active(n.href) ? 'page' : undefined}
-                className={cx('group relative flex h-10 items-center gap-3 rounded-md px-3 text-[15px] font-semibold transition-colors', active(n.href) ? 'bg-white/[0.12] text-white' : 'text-white/75 hover:bg-white/[0.07] hover:text-white')}>
+                className={cx('group relative flex h-10 items-center gap-3 rounded-md px-3 text-[15px] font-semibold transition-colors', active(n.href) ? 'bg-[#fff]/[0.12] text-white' : 'text-white/75 hover:bg-[#fff]/[0.07] hover:text-white')}>
                 {active(n.href) && <span className="absolute -left-3 h-5 w-1 rounded-r bg-sky" aria-hidden />}
                 <n.icon className="size-[18px]" aria-hidden />
                 {n.label}
@@ -134,13 +152,14 @@ export function Shell({ user, period, timer, data, devUsers, signOut, children }
             </button>
             <div className="ml-auto"><TimerChip timer={timer} data={data} /></div>
           </div>
-          <main id="main" className="mx-auto w-full max-w-[1180px] flex-1 px-4 pb-24 pt-8 md:px-10 md:pb-16">{children}</main>
+          <main id="main" className={cx('mx-auto w-full flex-1 px-4 pb-24 pt-8 md:px-10 md:pb-16', !FULL_WIDTH.some((p) => path === p || path.startsWith(`${p}/`)) && 'max-w-[1180px]')}>{children}</main>
         </div>
       </div>
 
       <nav className="fixed inset-x-0 bottom-0 z-30 flex border-t border-rule bg-surface md:hidden" aria-label="Main">
         {NAV.filter((n) => ['/', '/time', '/board', '/projects', '/settings'].includes(n.href)).map((n) => (
-          <Link key={n.href} href={n.href} className={cx('flex flex-1 flex-col items-center gap-0.5 py-2 text-[11px] font-semibold', active(n.href) ? 'text-ink' : 'text-ink-soft')}>
+          <Link key={n.href} href={n.href} aria-current={active(n.href) ? 'page' : undefined}
+            className={cx('flex flex-1 flex-col items-center gap-0.5 py-2 text-[11px] font-semibold', active(n.href) ? 'text-ink underline decoration-2 underline-offset-4' : 'text-ink-soft')}>
             <n.icon className="size-5" aria-hidden />{n.label}
           </Link>
         ))}
@@ -180,11 +199,11 @@ function TimerChip({ timer, data }: Pick<ShellProps, 'timer' | 'data'>) {
     const clock = `${Math.floor(secs / 3600)}:${String(Math.floor(secs / 60) % 60).padStart(2, '0')}:${String(secs % 60).padStart(2, '0')}`;
     return (
       <div className="flex h-9 items-center gap-2.5 rounded-md bg-navy pl-3 pr-1 text-white shadow-card">
-        <span className="relative flex size-2"><span className="absolute inline-flex size-full animate-ping rounded-full bg-sky opacity-70" /><span className="relative inline-flex size-2 rounded-full bg-sky" /></span>
+        <span className="relative flex size-2" aria-hidden><span className="absolute inline-flex size-full animate-ping rounded-full bg-sky opacity-70" /><span className="relative inline-flex size-2 rounded-full bg-sky" /></span>
         <span className="hidden max-w-40 truncate text-[14px] font-semibold sm:block">{timer.TaskName ?? timer.ProjectName}</span>
         <span className="num text-[15px] font-semibold" aria-label="Timer running">{clock}</span>
         <button disabled={pending} onClick={() => start(async () => { await act(stopTimerAction(), (d) => ({ title: `Logged ${fmtHours(d.entry?.DurationMinutes)} to ${timer.ProjectName}` })); })}
-          className="flex h-7 items-center gap-1.5 rounded bg-white/15 px-2.5 text-[13px] font-semibold hover:bg-white/25"><Square className="size-3 fill-current" aria-hidden />Stop</button>
+          className="flex h-7 items-center gap-1.5 rounded bg-[#fff]/15 px-2.5 text-[13px] font-semibold hover:bg-[#fff]/25"><Square className="size-3 fill-current" aria-hidden />Stop</button>
       </div>
     );
   }
@@ -236,7 +255,7 @@ function Palette({ open, setOpen, data }: { open: boolean; setOpen: (o: boolean)
       contentClassName="fixed left-1/2 top-[14vh] z-50 w-[min(620px,calc(100vw-2rem))] -translate-x-1/2 animate-rise overflow-hidden rounded-xl border border-rule bg-surface shadow-pop">
       <div className="flex items-center gap-3 border-b border-rule px-4">
         <Search className="size-[18px] text-ink-soft" aria-hidden />
-        <Command.Input ref={inputRef} value={q} onValueChange={setQ} placeholder="Go to a page or record, or type a duration to log time" className="h-14 flex-1 bg-transparent text-[17px] outline-none placeholder:text-ink-soft/70" />
+        <Command.Input ref={inputRef} aria-label="Search or log time" value={q} onValueChange={setQ} placeholder="Go to a page or record, or type a duration to log time" className="h-14 flex-1 bg-transparent text-[17px] outline-none placeholder:text-ink-soft/70" />
         <kbd className="rounded border border-rule bg-cloud px-1.5 text-[12px] font-semibold text-ink-soft">Esc</kbd>
       </div>
       <Command.List className="max-h-[52vh] overflow-y-auto p-2">

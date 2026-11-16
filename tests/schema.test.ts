@@ -104,7 +104,7 @@ describe('schema drift', () => {
 
   it('puts a before-update-or-delete trigger on every appendOnly table', () => {
     const appendOnly = OBJECT_LIST.filter((o) => o.appendOnly);
-    expect(appendOnly.map((o) => o.name).sort()).toEqual(['AuditEvent', 'DealStageHistory', 'WebhookDelivery']);
+    expect(appendOnly.map((o) => o.name).sort()).toEqual(['AuditEvent', 'AutomationStepLog', 'ConsentEvent', 'DealStageHistory', 'MessageEvent', 'ScoreEvent', 'TextConsentEvent', 'WebhookDelivery']);
     const BEFORE = 2, DELETE = 8, UPDATE = 16;
     for (const o of appendOnly) {
       const ok = triggers.some((t) => t.table_name === o.table && (t.tgtype & BEFORE) && (t.tgtype & DELETE) && (t.tgtype & UPDATE));

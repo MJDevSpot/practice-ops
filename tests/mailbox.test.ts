@@ -13,12 +13,14 @@ import {
   syncConnection, updateMailboxSettings, type CalendarEvent, type GoogleFetch, type MailMessage, type MailboxProvider, type Page, type Tokens,
 } from '../src/integrations/mailbox';
 import { has, type Ctx } from '../src/platform/context';
-import { enqueue, systemCtx, tick } from '../src/platform/jobs';
+import { enqueue, listSchedules, systemCtx, tick, unschedule } from '../src/platform/jobs';
 import { create, get, query, remove, undelete, update } from '../src/platform/records';
 import { decryptSecret } from '../src/public/crypto';
 import { signToken } from '../src/public/tokens';
 import { addUser, world, type World } from './helpers';
 import { uniq } from './fixtures';
+// Phase 2 and 3 modules declare schedules (mkt.*, auto.*, score.*, web.*, booking.*) that these ticks would also claim.
+for (const name of listSchedules()) if (name !== 'platform-prune') unschedule(name);
 
 const BASE_URL = 'https://ops.example.test';
 const CALLBACK = `${BASE_URL}/api/mailbox/callback`;
@@ -215,7 +217,8 @@ describe('Google adapter against Google-shaped fixtures (one mailbox, in order)'
     expect(url.searchParams.get('response_type')).toBe('code');
     const scopes = url.searchParams.get('scope')!.split(' ');
     for (const s of ['openid', 'email', 'https://www.googleapis.com/auth/gmail.readonly', 'https://www.googleapis.com/auth/calendar.readonly']) expect(scopes).toContain(s);
-    expect(scopes.join(' ')).not.toMatch(/gmail\.(modify|send|compose)|auth\/calendar(\s|$)/);
+    expect(scopes.join(' ')).not.toMatch(/gmail\.(modify|compose)|auth\/calendar(\s|$)/);
+    expect(scopes).toContain('https://www.googleapis.com/auth/gmail.send'); // amendment 2: new connects ask to send
   });
 
   it('the connect route redirects to Google and ignores a forged Host header', async () => {

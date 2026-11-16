@@ -8,6 +8,7 @@ export const PERMISSIONS = {
   'projects.view': { area: 'Projects', label: 'View projects', scoped: true },
   'projects.manage': { area: 'Projects', label: 'Manage projects and tasks', scoped: true },
   'projects.manageTeam': { area: 'Projects', label: 'Manage project team', scoped: true },
+  'portal.manageAccess': { area: 'Projects', label: 'Give clients portal access', scoped: true, human: true },
   'contracts.view': { area: 'Contracts', label: 'View contracts' },
   'contracts.manage': { area: 'Contracts', label: 'Manage contracts and lines' },
   'money.viewRevenue': { area: 'Money', label: 'View revenue' },
@@ -38,6 +39,30 @@ export const PERMISSIONS = {
   'crm.export': { area: 'CRM', label: 'Export CRM lists' },
   'crm.merge': { area: 'CRM', label: 'Merge duplicate records', human: true },
   'crm.connectMailbox': { area: 'CRM', label: 'Connect own mailbox and calendar' },
+  'marketing.view': { area: 'Marketing', label: 'View marketing emails, audiences, campaigns and reports' },
+  'marketing.edit': { area: 'Marketing', label: 'Create and edit emails, templates, audiences, campaigns, sequences and draft broadcasts' },
+  'marketing.send': { area: 'Marketing', label: 'Schedule broadcasts and activate or enrol in marketing sequences', human: true },
+  'marketing.exemptCap': { area: 'Marketing', label: 'Exempt a send from the frequency cap', human: true },
+  'marketing.import': { area: 'Marketing', label: 'Import a contact list from CSV', human: true },
+  'marketing.manageConsent': { area: 'Marketing', label: 'Record opt-outs and add manual suppressions' },
+  'marketing.liftSuppression': { area: 'Marketing', label: 'Lift a suppression or record an opt-in for someone else', human: true },
+  'marketing.configure': { area: 'Marketing', label: 'Configure sending domains, brand kit, subscription types and marketing settings' },
+  'marketing.salesSequences': { area: 'Marketing', label: 'Use sales sequences from own connected mailbox' },
+  'marketing.sendEvents': { area: 'Marketing', label: "Send custom events through the events API (held by the REST API key's owner)" },
+  'automation.view': { area: 'Automation', label: 'View automations, journeys, runs and step logs' },
+  'automation.edit': { area: 'Automation', label: 'Create and edit draft automations, journeys and per-asset actions; pause; exit a run' },
+  'automation.activate': { area: 'Automation', label: 'Activate or resume an automation, enrol people manually', human: true },
+  'booking.manage': { area: 'Booking', label: 'Create and edit own booking pages' },
+  'booking.manageAll': { area: 'Booking', label: "Edit anyone's booking pages and see all bookings" },
+  'texts.view': { area: 'Texts', label: 'View the text inbox, threads, text consent and number suppressions' },
+  'texts.reply': { area: 'Texts', label: 'Reply to one person who texted in' },
+  'texts.recordConsent': { area: 'Texts', label: "Record a person's express written consent to texts taken outside Ops, with wording and evidence", human: true },
+  'texts.liftSuppression': { area: 'Texts', label: 'Lift a manual or carrier number suppression (never a STOP)', human: true },
+  'ads.view': { area: 'Ads', label: 'View ad accounts, spend, campaign mapping and conversion uploads' },
+  'ads.connect': { area: 'Ads', label: 'Connect and disconnect ad accounts; map ad campaigns and lead-gen forms; run an import' },
+  'ads.sendConversions': { area: 'Ads', label: 'Turn conversion uploads on or off for an ad account, or send one now', human: true },
+  'reports.view': { area: 'Reports', label: 'View attribution, funnel and analytics reports and shared dashboards' },
+  'reports.edit': { area: 'Reports', label: 'Create, save and share reports and dashboards' },
   'agent.connect': { area: 'Agent', label: 'Connect an AI agent through the MCP' },
   'admin.manageSettings': { area: 'Admin', label: 'Manage settings and picklists' },
   'admin.manageUsers': { area: 'Admin', label: 'Manage users and permissions', human: true },
@@ -69,6 +94,15 @@ export const PRESETS: Record<string, { permissions: PermissionKey[]; scope: Scop
   },
   Sales: {
     scope: 'All',
-    permissions: pick('crm.view', 'crm.viewAll', 'crm.manage', 'crm.manageDeals', 'crm.export', 'crm.connectMailbox', 'contracts.view', 'money.viewRevenue', 'agent.connect'),
+    permissions: pick('crm.view', 'crm.viewAll', 'crm.manage', 'crm.manageDeals', 'crm.export', 'crm.connectMailbox', 'contracts.view', 'money.viewRevenue', 'agent.connect', 'marketing.view', 'marketing.salesSequences', 'automation.view', 'booking.manage', 'texts.view', 'texts.reply'),
+  },
+  Marketing: {
+    scope: 'All',
+    permissions: pick('crm.view', 'crm.viewAll', 'crm.export', 'marketing.view', 'marketing.edit', 'marketing.send', 'marketing.exemptCap', 'marketing.import', 'marketing.manageConsent', 'marketing.salesSequences', 'marketing.sendEvents', 'automation.', 'texts.', 'agent.connect'),
   },
 };
+
+// Phase 5 (contract 5.0): ads and reports keys, appended so presets above stay untouched lines.
+PRESETS.Marketing!.permissions.push(...pick('ads.view', 'ads.connect', 'reports.'));
+PRESETS.Sales!.permissions.push(...pick('reports.view'));
+PRESETS.Bookkeeper!.permissions.push(...pick('reports.view'));

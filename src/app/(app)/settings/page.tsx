@@ -1,12 +1,15 @@
 import Link from 'next/link';
 import { screenCtx } from '@/auth/session';
 import { RecordForm } from '@/components/record-form';
+import { ThemeToggle } from '@/components/shell';
 import { Card, cx, EmptyState, PageHeader, ViaAgent } from '@/components/ui';
 import { fmtMoney } from '@/platform/money';
 import { OBJECT_LIST } from '@/platform/objects';
 import { PERMISSIONS, type PermissionKey } from '@/platform/permissions';
-import { access, apiKeys, core, crm, has, records, today } from '@/services';
+import { access, apiKeys, basecamp, core, crm, has, marketing, records, today } from '@/services';
+import { AgentAccessSection } from './agent-access';
 import { ApiKeysSection, type ApiKeyRow } from './api-keys';
+import { BasecampSection } from './basecamp';
 import { CatalogSection, type ProductRow } from './crm-catalog';
 import { ImportSection } from './crm-import';
 import { TwentyImportSection } from './twenty-import';
@@ -14,19 +17,33 @@ import { PipelinesSection, type PipelineRow, type StageRow } from './crm-pipelin
 import { PermissionToggle, SettingControl } from './controls';
 import { CustomFieldsSection, type CustomFieldRow } from './custom-fields';
 import { MailboxSection, type MailboxRow } from './mailbox';
+import { DomainsSection, type DomainRow } from './mkt-domains';
+import { SenderHealthSection, type HealthDomain } from './mkt-health';
+import { sesStatus } from './mkt-ops';
+import { TrackingSection, type TrackingRow } from './p3-tracking';
+import { trackingView } from './p3-ops';
+import { MarketingSettingsSection, type MarketingSettingsRow } from './mkt-settings';
+import { SubscriptionsSection, type SubscriptionTypeRow } from './mkt-subscriptions';
 import { WebhooksSection, type WebhookRow } from './webhooks';
 
 export const metadata = { title: 'Settings' };
 
 const TABS = [['time', 'Time'], ['rates', 'Cost rates'], ['people', 'People and permissions'], ['platform', 'API and integrations'], ['crm', 'CRM'], ['audit', 'Audit log']] as const;
 
-export default async function SettingsPage({ searchParams }: { searchParams: Promise<{ tab?: string; mailbox?: string; code?: string }> }) {
+export default async function SettingsPage({ searchParams }: { searchParams: Promise<{ tab?: string; mailbox?: string; basecamp?: string; code?: string }> }) {
   const params = await searchParams;
   const tab = params.tab ?? 'time';
   const ctx = await screenCtx();
   return (
     <>
       <PageHeader title="Settings" lead="Categories, rates, people and the record of every change." />
+      <section aria-labelledby="h-appearance" className="mb-6 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-rule bg-surface px-4 py-3 shadow-card">
+        <div>
+          <h2 id="h-appearance" className="text-[16px] text-ink">Appearance</h2>
+          <p className="text-[14px] text-ink-soft">Light, dark, or match this device. Saved on this device only.</p>
+        </div>
+        <ThemeToggle tone="page" />
+      </section>
       <nav className="mb-6 flex gap-1 border-b border-rule" aria-label="Settings sections">
         {TABS.map(([k, label]) => (
           <Link key={k} href={`/settings?tab=${k}`} aria-current={tab === k ? 'page' : undefined}
@@ -36,7 +53,7 @@ export default async function SettingsPage({ searchParams }: { searchParams: Pro
       {tab === 'time' && <TimeTab />}
       {tab === 'rates' && (has(ctx, 'money.viewCostRates') ? <RatesTab /> : <Denied what="cost rates" />)}
       {tab === 'people' && <PeopleTab />}
-      {tab === 'platform' && <PlatformTab />}
+      {tab === 'platform' && <PlatformTab result={params.basecamp ? { outcome: params.basecamp, code: params.code } : undefined} />}
       {tab === 'crm' && <CrmTab mailboxResult={params.mailbox ? { outcome: params.mailbox, code: params.code } : undefined} />}
       {tab === 'audit' && (has(ctx, 'admin.viewAudit') ? <AuditTab /> : <Denied what="the audit log" />)}
     </>
@@ -162,23 +179,28 @@ async function PeopleTab() {
 }
 
 /** API keys, webhooks and custom fields; each section appears only for the permission that governs it. */
-async function PlatformTab() {
+async function PlatformTab({ result }: { result?: { outcome: string; code?: string } }) {
   const ctx = await screenCtx();
   const canKeys = has(ctx, 'admin.manageApiKeys');
   const canHooks = has(ctx, 'integrations.manageWebhooks');
   const canFields = has(ctx, 'admin.manageSettings');
-  if (!canKeys && !canHooks && !canFields) return <Denied what="API keys, webhooks and custom fields" />;
+  const canBasecamp = has(ctx, 'integrations.manageBasecamp');
+  // The MCP address is useful to every signed-in user; the rest of the tab needs its own permissions.
+  const origin = (process.env.OPS_BASE_URL ?? '').trim().replace(/\/+$/, '') || 'https://ops.example.com';
   const [keys, hooks, fields] = await Promise.all([
     canKeys ? apiKeys.listApiKeys(ctx) : [],
     canHooks ? records.query(ctx, 'WebhookEndpoint', { orderBy: [{ field: 'CreatedDate', dir: 'desc' }], limit: 200 }).then((r) => r.records) : [],
     canFields ? records.query(ctx, 'CustomField', { orderBy: [{ field: 'ObjectName' }, { field: 'SortOrder' }], limit: 500 }).then((r) => r.records) : [],
   ]);
+  const bcStatus = canBasecamp ? await basecamp.basecampStatus(ctx) : null;
   const objects = OBJECT_LIST.filter((o) => o.customFields).map((o) => ({ name: o.name, label: o.label }));
   return (
     <div className="grid gap-10">
+      <AgentAccessSection url={`${origin}/mcp`} canKeys={canKeys} />
       {canKeys && <ApiKeysSection keys={keys as ApiKeyRow[]} />}
       {canHooks && <WebhooksSection hooks={hooks as WebhookRow[]} />}
       {canFields && <CustomFieldsSection fields={fields as CustomFieldRow[]} objects={objects} />}
+      {bcStatus && <BasecampSection status={bcStatus} result={result} />}
     </div>
   );
 }
@@ -189,7 +211,11 @@ async function CrmTab({ mailboxResult }: { mailboxResult?: { outcome: string; co
   const canConfigure = has(ctx, 'crm.configure');
   const canMail = has(ctx, 'crm.connectMailbox');
   const canImport = has(ctx, 'crm.import');
-  if (!canConfigure && !canMail && !canImport) return <Denied what="CRM settings" />;
+  const canMkt = has(ctx, 'marketing.configure');
+  const canHealth = has(ctx, 'marketing.view');
+  const canAutomation = has(ctx, 'automation.view');
+  const canBooking = has(ctx, 'booking.manage') || has(ctx, 'booking.manageAll');
+  if (!canConfigure && !canMail && !canImport && !canMkt && !canHealth && !canAutomation && !canBooking) return <Denied what="CRM settings" />;
   const [pipelines, stages, dealDesc, products, unitList, mailboxes] = await Promise.all([
     canConfigure ? records.query(ctx, 'Pipeline', { orderBy: [{ field: 'SortOrder' }], limit: 100 }).then((r) => r.records) : [],
     canConfigure ? records.query(ctx, 'PipelineStage', { orderBy: [{ field: 'SortOrder' }], limit: 1000 }).then((r) => r.records) : [],
@@ -209,8 +235,51 @@ async function CrmTab({ mailboxResult }: { mailboxResult?: { outcome: string; co
       {canMail && <MailboxSection configured={crm.mailbox.mailboxConfigured()} envVars={crm.mailbox.missingMailboxSettings()} connections={mailboxes as MailboxRow[]} result={mailboxResult} />}
       {canImport && <ImportSection />}
       {canImport && <TwentyImportSection />}
+      {canMkt && <MarketingSections ctx={ctx} />}
+      {canHealth && <SenderHealth ctx={ctx} />}
+      {canMkt && <TrackingSettings ctx={ctx} />}
+      {/* Phase 3 (3.S4): booking page settings and bookings list from ./booking*, behind booking.manage. */}
+      {/* Phase 4 (4.S2): text settings at ./texts*, behind marketing.configure. */}
+      {(canAutomation || canBooking || canMkt) && (
+        <nav aria-label="Automation and booking settings" className="flex flex-wrap gap-4 text-[15px]">
+          {canAutomation && <Link href="/settings/automation" className="font-semibold text-ink underline decoration-rule decoration-2 underline-offset-4">Automation rules</Link>}
+          {canBooking && <Link href="/settings/booking" className="font-semibold text-ink underline decoration-rule decoration-2 underline-offset-4">Booking pages</Link>}
+          {canMkt && <Link href="/settings/texts" className="font-semibold text-ink underline decoration-rule decoration-2 underline-offset-4">Texts</Link>}
+        </nav>
+      )}
     </div>
   );
+}
+
+/** Website tracking settings and the embed snippet (marketing.configure). */
+async function TrackingSettings({ ctx }: { ctx: Awaited<ReturnType<typeof screenCtx>> }) {
+  const v = await trackingView(ctx);
+  return <TrackingSection settings={v.settings as unknown as TrackingRow} snippet={v.snippet} canEdit={has(ctx, 'marketing.configure')} />;
+}
+
+/** Sending domains, subscription types and marketing settings (marketing.configure). */
+async function MarketingSections({ ctx }: { ctx: Awaited<ReturnType<typeof screenCtx>> }) {
+  const [domains, types, settings] = await Promise.all([
+    records.query(ctx, 'SendingDomain', { orderBy: [{ field: 'CreatedDate', dir: 'asc' }], limit: 100 }).then((r) => r.records),
+    records.query(ctx, 'SubscriptionType', { orderBy: [{ field: 'SortOrder' }, { field: 'Name' }], limit: 200 }).then((r) => r.records),
+    marketing.settingsRow(ctx),
+  ]);
+  const day = today(ctx);
+  const rows = domains.map((d) => ({ ...d, limitToday: marketing.domains.warmupLimit(d, day) })) as unknown as DomainRow[];
+  return (
+    <>
+      <DomainsSection domains={rows} ses={sesStatus()} today={day} />
+      <SubscriptionsSection types={types as unknown as SubscriptionTypeRow[]} />
+      <MarketingSettingsSection settings={settings as unknown as MarketingSettingsRow} aiAvailable={marketing.ai.aiAvailable()} />
+    </>
+  );
+}
+
+/** Last 30 days per sending domain (marketing.view). */
+async function SenderHealth({ ctx }: { ctx: Awaited<ReturnType<typeof screenCtx>> }) {
+  const domains = await records.query(ctx, 'SendingDomain', { where: [{ field: 'Purpose', value: 'Sending' }], orderBy: [{ field: 'CreatedDate', dir: 'asc' }], limit: 100 }).then((r) => r.records);
+  const out = await Promise.all(domains.map(async (d) => ({ Id: d.Id, Name: d.Name, days: await marketing.reports.senderHealth(ctx, { domainId: d.Id as string, days: 30 }) })));
+  return <SenderHealthSection domains={out as unknown as HealthDomain[]} />;
 }
 
 async function AuditTab() {

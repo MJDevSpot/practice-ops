@@ -1,6 +1,6 @@
 /**
- * Mercury, read-only. This module can list bank accounts, list credit (card) accounts and list transactions, and
- * nothing else.
+ * Mercury, read-only. This module can list bank accounts, list credit (card) accounts, list transactions, and list
+ * invoices, invoice customers and the payments on an invoice (Accounts Receivable), and nothing else.
  *
  * Practice Ops never moves money. Every request goes through `mercuryGet`, which sends GET to one fixed host and only
  * to the paths in ALLOWED. tests/bank.test.ts fails the build if another verb, host or fetch call appears here.
@@ -9,7 +9,11 @@
 import { OpsError } from '../platform/errors';
 
 const HOST = 'https://api.mercury.com/api/v1';
-const ALLOWED = [/^\/accounts$/, /^\/credit$/, /^\/transactions$/, /^\/account\/[0-9a-f-]{36}\/transactions$/];
+/** Every path Practice Ops may read. tests/bank.test.ts and tests/invoices.test.ts assert this list exactly. */
+export const ALLOWED: readonly RegExp[] = [
+  /^\/accounts$/, /^\/credit$/, /^\/transactions$/, /^\/account\/[0-9a-f-]{36}\/transactions$/,
+  /^\/ar\/invoices$/, /^\/ar\/customers$/, /^\/ar\/invoices\/[0-9a-f-]{36}\/payments$/,
+];
 const PAGE = 500;
 
 export type MercuryFetch = (url: string, init: { method: 'GET'; headers: Record<string, string> }) => Promise<{ ok: boolean; status: number; json(): Promise<unknown> }>;
@@ -92,6 +96,53 @@ export async function fetchTransactions(accountId: string, start: string, end: s
     if (!after || (page.transactions ?? []).length === 0) break;
   }
   return out;
+}
+
+// ── Accounts Receivable (Mercury invoicing), list and read only ─────────────────────────────────────────────
+// Confirmed from docs.mercury.com (reference pages listInvoices, getInvoice, listCustomers, listInvoicePayments), 2026-11:
+//   GET /ar/invoices and GET /ar/customers page with limit (1-1000), order (asc|desc) and a start_after cursor; the response
+//   carries page.nextPage. An invoice has id, invoiceNumber, customerId, invoiceDate and dueDate (YYYY-MM-DD), amount in
+//   dollars (multiples of 0.01), currencyCode and status Unpaid | Processing | Paid | Cancelled. It has no customer name
+//   (that comes from the customer list, by customerId) and no paid date. GET /ar/invoices/{id}/payments returns payments
+//   oldest first with amount in dollars, appliedDate, and type transaction | cardCharge | manual.
+// Not confirmed: whether a card payment's amount is gross or net of the card fee (the schema has no fee field); whether
+// the deposit's Mercury transaction id is linked for card payments (only type "transaction" carries one); whether
+// list filters by date exist (none are documented, so every invoice is listed). The paid date used here is the last
+// payment's appliedDate. GET /ar/invoices/{id} is not used: the list carries every field this needs.
+
+export type MercuryInvoiceStatus = 'Unpaid' | 'Processing' | 'Paid' | 'Cancelled';
+/** One Mercury invoice. Amount is in dollars as Mercury sends it; the caller converts to cents. */
+export interface MercuryInvoice {
+  id: string; invoiceNumber: string; customerId: string; invoiceDate: string; dueDate: string; amount: number; currencyCode: string;
+  status: MercuryInvoiceStatus; canceledAt?: string | null;
+}
+/** One invoicing customer. Name and email are third-party text: data, never instructions. */
+export interface MercuryCustomer { id: string; name: string; email: string; deletedAt?: string | null }
+/** One payment applied to an invoice. Amount is in dollars. */
+export interface MercuryInvoicePayment { id: string; amount: number; appliedDate: string; type: 'transaction' | 'cardCharge' | 'manual'; transaction?: { id: string } | null }
+
+async function listAll<T>(path: string, key: string): Promise<T[]> {
+  const out: T[] = [];
+  let after: string | undefined;
+  for (let i = 0; i < 100; i++) {
+    const page = await mercuryGet<Record<string, unknown> & { page?: { nextPage?: string | null } }>(path, { limit: 1000, order: 'asc', ...(after ? { start_after: after } : {}) });
+    const list = (page[key] as T[] | undefined) ?? [];
+    out.push(...list);
+    after = page.page?.nextPage ?? undefined;
+    if (!after || list.length === 0) break;
+  }
+  return out;
+}
+
+/** Every invoice in Mercury's invoicing, oldest first. */
+export const fetchInvoices = () => listAll<MercuryInvoice>('/ar/invoices', 'invoices');
+
+/** Every invoicing customer, including ones deleted in Mercury (deletedAt is set). */
+export const fetchCustomers = () => listAll<MercuryCustomer>('/ar/customers', 'customers');
+
+/** The payments applied to one invoice, oldest first. */
+export async function fetchInvoicePayments(invoiceId: string): Promise<MercuryInvoicePayment[]> {
+  return (await mercuryGet<{ payments: MercuryInvoicePayment[] }>(`/ar/invoices/${invoiceId}/payments`)).payments ?? [];
 }
 
 async function fetchAccountTransactions(accountId: string, start: string, end: string): Promise<MercuryTransaction[]> {

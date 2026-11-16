@@ -40,6 +40,10 @@ export const configured = (env: Env = process.env): boolean => missingMailboxSet
 export const baseUrl = (env: Env = process.env): string => (env.OPS_BASE_URL ?? '').trim().replace(/\/+$/, '');
 export const redirectUri = (env: Env = process.env): string => `${baseUrl(env)}/api/mailbox/callback`;
 
+/** Purpose and lifetime of the signed OAuth `state` (connect and reconnect). */
+export const STATE_PURPOSE = 'mailbox-oauth';
+export const STATE_TTL_SECONDS = 600;
+
 let override: MailboxProvider | null = null;
 let google: MailboxProvider | null = null;
 /** The active provider: the test override, else the Google adapter (created lazily, no I/O). */

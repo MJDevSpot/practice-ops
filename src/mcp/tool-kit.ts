@@ -16,6 +16,11 @@ export interface ToolDef<S extends z.ZodRawShape = z.ZodRawShape> {
   run(ctx: Ctx, args: z.infer<z.ZodObject<S>>): Promise<unknown>;
   /** Human tools: a deterministic statement of what will happen, shown to the person before they confirm. */
   prepare?(ctx: Ctx, args: z.infer<z.ZodObject<S>>): Promise<unknown>;
+  /**
+   * Write tools only (Phase 2): when this returns true for a call, the call is treated exactly as a human tool:
+   * it needs `prepare`, and nothing runs until the person confirms with the token. Must be deterministic for the args.
+   */
+  humanWhen?(ctx: Ctx, args: z.infer<z.ZodObject<S>>): Promise<boolean>;
 }
 
 export const tool = <S extends z.ZodRawShape>(t: ToolDef<S>) => t as unknown as ToolDef;

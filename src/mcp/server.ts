@@ -44,7 +44,7 @@ export function buildServer(ctx: Ctx): McpServer {
   for (const t of TOOLS) {
     server.registerTool(t.name, {
       title: t.title,
-      description: t.kind === 'human' ? `${t.description} Two-step: prepare, then commit with the confirmation_token.` : t.description,
+      description: t.kind === 'human' ? `${t.description} Two-step: prepare, then commit with the confirmation_token.` : t.humanWhen ? `${t.description} Some calls need a person: they return confirmation_required with a summary and token; commit with the confirmation_token.` : t.description,
       inputSchema: inputShape(t),
       outputSchema: ENVELOPE,
       annotations: { readOnlyHint: t.kind === 'read', destructiveHint: !!t.destructive, idempotentHint: t.kind === 'read', openWorldHint: false },

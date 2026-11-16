@@ -6,12 +6,13 @@
 import { sql } from 'drizzle-orm';
 import { rows, type Row } from '../db/client';
 import { fetchAccounts, fetchCreditAccounts, fetchTransactions, mercuryConfigured, type MercuryTransaction } from '../integrations/mercury';
-import { need, today, withTx, type Ctx } from '../platform/context';
+import { has, need, today, withTx, type Ctx } from '../platform/context';
 import { invalid, OpsError } from '../platform/errors';
 import { register, schedule } from '../platform/jobs';
 import { BANK_REASONS, OBJECTS } from '../platform/objects';
 import { create, loadRaw, remove, resolve, update, upsert } from '../platform/records';
 import { addDays, monthEnd, monthOf, monthStart, openPeriodFor } from './core';
+import { amountFits, fitInvoice, fitWhy, invoiceCandidates, loadMercuryInvoice, readInvoiceFeed, writeInvoiceFeed } from './invoices';
 
 const STATUS: Record<string, string> = { pending: 'Pending', sent: 'Posted', cancelled: 'Cancelled', failed: 'Failed', reversed: 'Reversed', blocked: 'Blocked' };
 const YM = /^\d{4}-(0[1-9]|1[0-2])$/;
@@ -64,6 +65,8 @@ export async function syncBank(ctx: Ctx, input: { from?: string; to?: string } =
   ];
   const batches: [typeof accounts[number], MercuryTransaction[]][] = [];
   for (const a of accounts) batches.push([a, await fetchTransactions(a.id, from, to)]);
+  // Invoicing is read too. If Mercury will not show it, the bank feed still syncs and the reason is reported.
+  const ar = await readInvoiceFeed(ctx);
   return withTx(ctx, async (tx) => {
     let created = 0, updated = 0;
     for (const [a, list] of batches) {
@@ -84,7 +87,8 @@ export async function syncBank(ctx: Ctx, input: { from?: string; to?: string } =
       }
     }
     const ruled = await applyRules(tx);
-    return { from, to, accounts: accounts.length, created, updated, matchedByRule: ruled };
+    const invoices = ar.feed ? await writeInvoiceFeed(tx, ar.feed) : { problem: ar.problem };
+    return { from, to, accounts: accounts.length, created, updated, matchedByRule: ruled, invoices };
   });
 }
 
@@ -99,9 +103,11 @@ export async function listBank(ctx: Ctx, input: { period?: string } = {}) {
   const txns = await rows(ctx.db, sql`select t."id" as "Id", to_char(t."transaction_date", 'YYYY-MM-DD') as "TransactionDate", t."amount" as "Amount", t."status" as "Status",
       t."counterparty" as "Counterparty", t."bank_description" as "BankDescription", t."note" as "Note", t."bank_category" as "BankCategory", t."match_status" as "MatchStatus", t."kind" as "Kind",
       a."name" as "AccountName", a."kind" as "AccountKind", m."id" as "MatchId", m."reason" as "Reason", m."note" as "MatchNote", m."source" as "MatchSource",
-      c."id" as "ContractId", c."name" as "ContractName", e."id" as "ExpenseId", e."name" as "ExpenseName"
+      c."id" as "ContractId", c."name" as "ContractName", e."id" as "ExpenseId", e."name" as "ExpenseName",
+      m."fee_amount" as "FeeAmount", i."id" as "InvoiceId", i."invoice_number" as "InvoiceNumber"
     from "bank_transaction" t join "bank_account" a on a."id" = t."bank_account_id"
     left join "bank_match" m on m."bank_transaction_id" = t."id" and not m."is_deleted"
+    left join "mercury_invoice" i on i."id" = m."mercury_invoice_id"
     left join "contract" c on c."id" = m."contract_id" left join "project_expense" e on e."id" = m."project_expense_id"
     where not t."is_deleted" and t."transaction_date" between ${from}::date and ${to}::date order by t."transaction_date" desc, t."id"`);
   const contracts = await rows<{ id: string; name: string; account: string }>(ctx.db, sql`select c."id", c."name", a."name" as account from "contract" c join "account" a on a."id" = c."account_id"
@@ -109,6 +115,8 @@ export async function listBank(ctx: Ctx, input: { period?: string } = {}) {
   const expenses = await rows<{ id: string; name: string; amount: string; d: string }>(ctx.db, sql`select e."id", e."name", e."amount", to_char(e."expense_date", 'YYYY-MM-DD') as d from "project_expense" e
     where not e."is_deleted" and e."expense_date" between ${addDays(from, -7)}::date and ${addDays(to, 7)}::date
       and not exists (select 1 from "bank_match" m where m."project_expense_id" = e."id" and not m."is_deleted")`);
+  const invoices = await invoiceCandidates(ctx, from, to);
+  const seeRev = has(ctx, 'money.viewRevenue');
   const words = (s: string) => s.toLowerCase().replace(/[^a-z0-9 ]/g, ' ').split(' ').filter((w) => w.length > 3 && !['pools', 'llc', 'inc', 'company', 'holdings', 'group'].includes(w));
   const transactions = txns.map((t): Row => {
     const amount = Number(t.Amount);
@@ -123,8 +131,15 @@ export async function listBank(ctx: Ctx, input: { period?: string } = {}) {
       } else if (name.includes('cashback')) {
         suggestion = { reason: 'Cashback and rewards', label: 'Cashback', why: 'Card cashback credited by Mercury.' };
       } else if (amount > 0) {
-        const hits = contracts.filter((c) => words(c.account).some((w) => who.includes(w)));
-        if (hits.length === 1) suggestion = { contractId: hits[0]!.id, label: hits[0]!.name, why: `The payer looks like ${hits[0]!.account}.` };
+        // An invoice that fits on amount (gross, or net of the card fee) and date says more than the payer's name, which
+        // for card payments is the processor's. Two invoices fitting is a question for a person, so nothing is offered.
+        const fit = card ? { kind: 'none' as const } : fitInvoice(amount, t.TransactionDate, invoices);
+        if (fit.kind === 'one') {
+          if (fit.invoice.contractId) suggestion = { contractId: fit.invoice.contractId, invoiceId: fit.invoice.id, label: fit.invoice.contractName, why: fitWhy(fit.invoice, fit.net, seeRev) };
+        } else if (fit.kind === 'none') {
+          const hits = contracts.filter((c) => words(c.account).some((w) => who.includes(w)));
+          if (hits.length === 1) suggestion = { contractId: hits[0]!.id, label: hits[0]!.name, why: `The payer looks like ${hits[0]!.account}.` };
+        }
       } else {
         const hits = expenses.filter((e) => Number(e.amount) === -amount && Math.abs(Date.parse(e.d) - Date.parse(t.TransactionDate)) <= 5 * 864e5);
         if (hits.length === 1) suggestion = { expenseId: hits[0]!.id, label: hits[0]!.name, why: 'Same amount, within five days.' };
@@ -132,33 +147,43 @@ export async function listBank(ctx: Ctx, input: { period?: string } = {}) {
     }
     // Mercury Books categorizes spending. Only money received on a bank account has to be tied to a contract (or a reason) here.
     const needsMatch = t.Status === 'Posted' && t.MatchStatus === 'Unmatched' && amount > 0 && t.AccountKind !== 'credit';
-    return { ...t, Amount: amount, suggestion, needsMatch };
+    return { ...t, Amount: amount, FeeAmount: seeRev && t.FeeAmount != null ? Number(t.FeeAmount) : null, suggestion, needsMatch };
   });
   const posted = transactions.filter((t) => t.Status === 'Posted');
   // A card payment moves money between your own accounts; counting it would show the same spending twice.
   const flow = posted.filter((t) => t.Reason !== 'Card payment' && t.Reason !== 'Transfer between accounts');
-  const collected = new Map<string, { name: string; amount: number }>();
-  for (const t of posted) if (t.ContractId) collected.set(t.ContractId, { name: t.ContractName, amount: (collected.get(t.ContractId)?.amount ?? 0) + t.Amount });
+  // Received is what reached the bank; a card payment matched from its invoice also carries the fee withheld, so the
+  // amount collected is reported gross with the fee beside it.
+  const collected = new Map<string, { name: string; amount: number; fee: number }>();
+  for (const t of posted) {
+    if (!t.ContractId) continue;
+    const was = collected.get(t.ContractId) ?? { name: t.ContractName, amount: 0, fee: 0 };
+    collected.set(t.ContractId, { name: t.ContractName, amount: was.amount + t.Amount, fee: was.fee + (t.FeeAmount ?? 0) });
+  }
   return {
     period: ym, connected: accounts.length > 0, configured: mercuryConfigured(), accounts: accounts.map((a) => ({ ...a, CurrentBalance: Number(a.CurrentBalance) })), transactions,
     totals: {
       moneyIn: flow.filter((t) => t.Amount > 0).reduce((n, t) => n + t.Amount, 0), moneyOut: flow.filter((t) => t.Amount < 0).reduce((n, t) => n - t.Amount, 0),
       unmatched: posted.filter((t) => t.needsMatch).length, pending: transactions.filter((t) => t.Status === 'Pending').length,
     },
-    collectedByContract: [...collected.entries()].map(([id, v]) => ({ contractId: id, contract: v.name, amount: v.amount })),
+    collectedByContract: [...collected.entries()].map(([id, v]) => ({ contractId: id, contract: v.name, amount: v.amount, fee: v.fee, gross: v.amount + v.fee })),
     options: { contracts: contracts.map((c) => ({ Id: c.id, Name: c.name })), reasons: [...BANK_REASONS] },
   };
 }
 
-export interface MatchInput { transaction: string; contract?: string; expense?: string; reason?: string; note?: string; remember?: boolean }
+export interface MatchInput { transaction: string; contract?: string; expense?: string; reason?: string; note?: string; remember?: boolean; invoice?: string }
 
 /**
  * Ties one transaction to a contract (money in), a project expense (money out) or a named reason. With `remember`,
- * the same counterparty is matched the same way from now on, including transactions already waiting.
+ * the same counterparty is matched the same way from now on, including transactions already waiting. With `invoice`
+ * (a Mercury invoice the payment settles), the contract is the invoice's, and the invoice and any card fee withheld are
+ * kept on the match. A match never creates revenue.
  */
 export async function matchTransaction(ctx: Ctx, input: MatchInput) {
   need(ctx, 'bank.match', 'match bank transactions');
-  if ([input.contract, input.expense, input.reason].filter(Boolean).length !== 1) throw invalid('Choose exactly one: a contract, an expense, or a reason.');
+  if (input.invoice && (input.expense || input.reason)) throw invalid('An invoice can only be used with a contract.', 'Leave out the expense or reason, or leave out the invoice.');
+  if (input.invoice && input.remember) throw invalid('A match made from an invoice cannot become a rule.', 'One payer, such as a card processor, can pay for many clients. Match each payment on its own.');
+  if ([input.contract ?? input.invoice, input.expense, input.reason].filter(Boolean).length !== 1) throw invalid('Choose exactly one: a contract, an expense, or a reason.');
   return withTx(ctx, async (tx) => {
     const t = await loadRaw(tx, OBJECTS.BankTransaction!, input.transaction, { unscoped: true });
     if (!t) throw new OpsError('NOT_FOUND', `No bank transaction ${input.transaction}.`, 'Use list_bank_transactions to find its Id.');
@@ -166,9 +191,21 @@ export async function matchTransaction(ctx: Ctx, input: MatchInput) {
     if (t.MatchStatus !== 'Unmatched') throw new OpsError('CONFLICT', 'This transaction is already matched.', 'Remove the existing match first.');
     await openPeriodFor(tx, t.TransactionDate, 'a bank match');
     const fields: Row = { Note: input.note?.trim() || null };
-    if (input.contract) {
+    if (input.contract || input.invoice) {
       if (t.Amount < 0) throw invalid('Money going out cannot be matched to a contract.', 'Match it to a project expense, or give it a reason.');
-      fields.ContractId = (await resolve(tx, 'Contract', input.contract)).Id;
+      if (input.contract) fields.ContractId = (await resolve(tx, 'Contract', input.contract)).Id;
+      if (input.invoice) {
+        const inv = await loadMercuryInvoice(tx, input.invoice);
+        if (!inv.ContractId) throw invalid(`Invoice ${inv.InvoiceNumber} is not linked to a contract yet.`, 'Link the invoice to its contract first, or match the payment to a contract directly.');
+        if (fields.ContractId && fields.ContractId !== inv.ContractId) throw invalid(`Invoice ${inv.InvoiceNumber} bills a different contract.`, 'Match to the invoice\'s contract, or leave out the invoice.');
+        const fit = amountFits(t.Amount, inv.Amount);
+        if (!fit.fits) throw invalid(`The amount received does not equal invoice ${inv.InvoiceNumber}, or the invoice less the card fee.`, 'Match the payment to the contract without the invoice.');
+        const [used] = await rows(tx.db, sql`select 1 from "bank_match" where "mercury_invoice_id" = ${inv.Id} and not "is_deleted" limit 1`);
+        if (used) throw new OpsError('CONFLICT', `Invoice ${inv.InvoiceNumber} is already recorded on another payment.`, 'Remove that match first if it was wrong.');
+        fields.ContractId = inv.ContractId;
+        fields.MercuryInvoiceId = inv.Id;
+        fields.FeeAmount = inv.Amount - t.Amount;
+      }
     } else if (input.expense) {
       if (t.Amount > 0) throw invalid('Money coming in cannot be matched to an expense.', 'Match it to a contract, or give it a reason.');
       const e = await loadRaw(tx, OBJECTS.ProjectExpense!, input.expense, { unscoped: true });

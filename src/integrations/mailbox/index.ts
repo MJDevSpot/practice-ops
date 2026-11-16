@@ -5,7 +5,11 @@ import { invalid, notFound, OpsError } from '../../platform/errors';
 import { OBJECTS } from '../../platform/objects';
 import { create, loadRaw, update } from '../../platform/records';
 import { signToken, verifyToken } from '../../public/tokens';
-import { configured, missingMailboxSettings, openTokens, provider, PUBLIC_MAIL_DOMAINS, redirectUri, sealTokens, setProvider } from './config';
+import {
+  configured, missingMailboxSettings, openTokens, provider, PUBLIC_MAIL_DOMAINS, redirectUri, sealTokens, setProvider, STATE_PURPOSE, STATE_TTL_SECONDS,
+} from './config';
+import { hasCalendarWriteScope } from './calendar';
+import { hasSendScope } from './send';
 import { runSync } from './sync';
 import './jobs';
 
@@ -19,6 +23,8 @@ export interface Tokens { accessToken: string; refreshToken?: string; expiresAt:
 export interface MailMessage { id: string; threadId: string; messageId?: string; labels: string[]; from: string; to: string[]; cc: string[]; subject: string; snippet: string; date: string; isChat?: boolean }
 export interface CalendarEvent { id: string; iCalUID?: string; summary: string; start: string; end: string; organizer?: string; attendees: string[]; visibility?: 'default' | 'public' | 'private' | 'confidential'; status?: string }
 export interface Page<T> { items: T[]; cursor: string | null; done: boolean; reset?: true }
+/** An event to create on the primary calendar (3.G). `id` is the caller's deterministic event id; `meetRequestId` asks for a Meet link. */
+export interface NewCalendarEvent { id: string; summary: string; description?: string; startAt: string; endAt: string; attendees: string[]; meetRequestId?: string }
 
 export interface MailboxProvider {
   name: 'Google' | 'Microsoft';
@@ -28,9 +34,17 @@ export interface MailboxProvider {
   revoke(t: Tokens): Promise<void>;
   /** Metadata only (headers and snippet), one page per call; `reset` means the stored cursor expired. */
   listMessages(t: Tokens, cursor: string | null, since: Date): Promise<Page<MailMessage>>;
+  /** Sends one raw RFC 5322 message (base64url) from the mailbox, on `threadId` when given. Needs gmail.send (2.G). */
+  sendRaw?(t: Tokens, raw: string, threadId?: string): Promise<{ id: string; threadId: string }>;
   /** text/plain body of one message; called only for matched messages when StoreBodies is on. */
   getBody(t: Tokens, id: string): Promise<string | null>;
   listEvents(t: Tokens, cursor: string | null, since: Date): Promise<Page<CalendarEvent>>;
+  /** Busy intervals of the primary calendar between two RFC 3339 times (3.G). */
+  freeBusy?(t: Tokens, timeMin: string, timeMax: string): Promise<{ start: string; end: string }[]>;
+  /** Creates the event and notifies attendees; when `id` already exists, returns that event instead (3.G). Needs calendar.events. */
+  insertEvent?(t: Tokens, event: NewCalendarEvent): Promise<{ id: string; meetUrl?: string }>;
+  /** Deletes the event and notifies attendees; an event already gone counts as deleted (3.G). Needs calendar.events. */
+  deleteEvent?(t: Tokens, id: string): Promise<void>;
 }
 
 /**
@@ -48,8 +62,6 @@ export function setMailboxProvider(p: MailboxProvider | null): void {
   setProvider(p);
 }
 
-const STATE_PURPOSE = 'mailbox-oauth';
-const STATE_TTL_SECONDS = 600;
 const notConfigured = () =>
   new OpsError('UNAVAILABLE', 'Mailbox sync is not configured.', `Ask the owner to set ${listOf(missingMailboxSettings())}.`);
 const listOf = (names: string[]) => (names.length < 2 ? names.join('') : `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`);
@@ -69,16 +81,22 @@ export async function startConnect(ctx: Ctx): Promise<string> {
   return provider().authUrl(state, redirectUri());
 }
 
-/** Completes OAuth for the signed-in user; stores tokens encrypted; pre-fills ExcludedDomains (amendment A). */
+/**
+ * Completes OAuth for the signed-in user; stores tokens encrypted and the granted scopes in GrantedScopes; pre-fills
+ * ExcludedDomains (amendment A). A reconnect (state from startReconnect) changes only that connection, and only when
+ * Google granted the scope the reconnect was for (gmail.send, or calendar.events for reason 'calendar') for the same
+ * mailbox; otherwise it throws and the old token, scopes and Status stay as they were.
+ */
 export async function finishConnect(ctx: Ctx, input: { code: string; state: string }): Promise<Row> {
   need(ctx, 'crm.connectMailbox', 'connect a mailbox');
   if (!configured()) throw notConfigured();
-  const data = verifyToken<{ u?: unknown }>(STATE_PURPOSE, input.state, ctx.now);
+  const data = verifyToken<{ u?: unknown; c?: unknown; r?: unknown }>(STATE_PURPOSE, input.state, ctx.now);
   if (data.u !== ctx.actor.userId) {
     throw new OpsError('UNAUTHENTICATED', 'This sign-in was started by a different user.', 'Start connecting again from Settings.');
   }
   if (typeof input.code !== 'string' || !input.code) throw invalid('The provider did not return a sign-in code.', 'Start connecting again from Settings.');
   const p = provider();
+  if (typeof data.c === 'string') return finishReconnect(ctx, p, data.c, input.code, data.r === 'calendar' ? 'calendar' : undefined);
   const { email: rawEmail, ...tokens } = await p.exchangeCode(input.code, redirectUri());
   const email = rawEmail.trim().toLowerCase();
   const [existing] = await rows<{ id: string; user_id: string; token_ciphertext: string | null }>(ctx.db, sql`
@@ -94,13 +112,44 @@ export async function finishConnect(ctx: Ctx, input: { code: string; state: stri
       try { prevRefresh = openTokens(existing.token_ciphertext).refreshToken; } catch { /* unreadable: keep only the new tokens */ }
     }
     const t: Tokens = { ...tokens, refreshToken: tokens.refreshToken ?? prevRefresh };
-    return update(ctx, 'MailboxConnection', existing.id, { TokenCiphertext: sealTokens(t), TokenExpiresAt: t.expiresAt, Status: 'Connected', LastError: null }, { system: true });
+    return update(ctx, 'MailboxConnection', existing.id, {
+      TokenCiphertext: sealTokens(t), TokenExpiresAt: t.expiresAt, GrantedScopes: tokens.scope ?? null, Status: 'Connected', LastError: null,
+    }, { system: true });
   }
   const domain = email.slice(email.lastIndexOf('@') + 1);
   return create(ctx, 'MailboxConnection', {
     Name: email, OwnerId: ctx.actor.userId, UserId: ctx.actor.userId, Provider: p.name, EmailAddress: email, Status: 'Connected',
-    TokenCiphertext: sealTokens(tokens), TokenExpiresAt: tokens.expiresAt, SyncMail: true, SyncCalendar: true, StoreBodies: false,
+    TokenCiphertext: sealTokens(tokens), TokenExpiresAt: tokens.expiresAt, GrantedScopes: tokens.scope ?? null, SyncMail: true, SyncCalendar: true, StoreBodies: false,
     ExcludedDomains: PUBLIC_MAIL_DOMAINS.has(domain) ? [] : [domain], ExcludedThreadIds: [],
+  }, { system: true });
+}
+
+/**
+ * The callback half of startReconnect. Nothing is written unless the new sign-in is for the same mailbox and includes
+ * gmail.send (or calendar.events for reason 'calendar'). Nothing is revoked on failure either: revoking any token of the
+ * grant would also end the old one.
+ */
+async function finishReconnect(ctx: Ctx, p: MailboxProvider, connection: string, code: string, reason?: 'calendar'): Promise<Row> {
+  const row = await own(ctx, connection);
+  const { email: rawEmail, ...tokens } = await p.exchangeCode(code, redirectUri());
+  const mailbox = String(row.EmailAddress ?? '').toLowerCase();
+  if (rawEmail.trim().toLowerCase() !== mailbox) {
+    throw new OpsError('VALIDATION', 'That sign-in was for a different Google account, so nothing changed.', `Reconnect and choose ${mailbox}.`);
+  }
+  if (reason === 'calendar') {
+    if (!hasCalendarWriteScope(tokens.scope)) {
+      throw new OpsError('VALIDATION', 'Google did not grant permission to manage events on this calendar, so nothing changed.', 'Reconnect and allow calendar access.');
+    }
+  } else if (!hasSendScope(tokens.scope)) {
+    throw new OpsError('VALIDATION', 'Google did not grant permission to send from this mailbox, so nothing changed.', 'Reconnect and allow sending email.');
+  }
+  let prevRefresh: string | undefined;
+  if (!tokens.refreshToken && row.TokenCiphertext) {
+    try { prevRefresh = openTokens(row.TokenCiphertext as string).refreshToken; } catch { /* unreadable: keep only the new tokens */ }
+  }
+  const t: Tokens = { ...tokens, refreshToken: tokens.refreshToken ?? prevRefresh };
+  return update(ctx, 'MailboxConnection', connection, {
+    TokenCiphertext: sealTokens(t), TokenExpiresAt: t.expiresAt, GrantedScopes: tokens.scope ?? null, Status: 'Connected', LastError: null,
   }, { system: true });
 }
 
@@ -141,5 +190,7 @@ export async function syncConnection(ctx: Ctx, connectionId: string, opts?: { no
   return runSync(ctx, connectionId, opts);
 }
 
-export { createGoogleProvider, GOOGLE_SCOPES, type GoogleFetch } from './google';
+export { CALENDAR_EVENTS_SCOPE, createGoogleProvider, GMAIL_SEND_SCOPE, GOOGLE_SCOPES, type GoogleFetch } from './google';
 export { callbackResponse, connectResponse } from './routes';
+export { canSend, gmailChannel, startReconnect } from './send';
+export { CALENDAR_WRITE_SCOPE, canWriteCalendar, freeBusy, createCalendarEvent, cancelCalendarEvent } from './calendar';

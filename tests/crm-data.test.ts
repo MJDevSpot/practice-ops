@@ -250,8 +250,8 @@ describe('resolveImportKey', () => {
 // ── Merge ─────────────────────────────────────────────────────────────────────────────────────────
 /** Every registry Lookup to Contact or Account the merge must move. A new one fails this list until merge handles it. */
 const EXPECTED_LOOKUPS: Record<string, string[]> = {
-  Contact: ['Account.ReferredByContactId', 'Contact.MergedIntoId', 'Contract.CustomerSignedById', 'Deal.PrimaryContactId', 'DealContact.ContactId'],
-  Account: ['Account.MergedIntoId', 'Account.ParentId', 'Contact.AccountId', 'Contract.AccountId', 'Deal.AccountId', 'Project.AccountId'],
+  Contact: ['Account.ReferredByContactId', 'Contact.MergedIntoId', 'Contract.CustomerSignedById', 'Deal.PrimaryContactId', 'DealContact.ContactId', 'PortalAccess.ContactId'],
+  Account: ['Account.MergedIntoId', 'Account.ParentId', 'Contact.AccountId', 'Contract.AccountId', 'Deal.AccountId', 'MercuryCustomer.AccountId', 'Project.AccountId'],
 };
 const EXPECTED_TARGET_PAIRS: Record<string, string[]> = {
   Contact: ['ActivityLink', 'Attachment', 'Comment', 'Notification'],
@@ -300,7 +300,7 @@ async function pointAt(type: 'Contact' | 'Account', id: string): Promise<void> {
   const act = await create(w.owner, 'Activity', { Name: uniq('Call'), Type: 'Call' });
   await create(w.owner, 'ActivityLink', { Name: 'l', ActivityId: act.Id, TargetType: type, TargetId: id }, { system: true });
   await create(w.owner, 'Notification', { Name: 'n', UserId: w.owner.actor.userId, Kind: 'System', Title: 'x', TargetType: type, TargetId: id }, { system: true });
-  if (type === 'Account') await create(w.owner, 'CardLink', { Name: 'cl', CardId: (await makeCard()).Id, TargetType: type, TargetId: id });
+  if (type === 'Account') await create(w.owner, 'CardLink', { Name: 'cl', CardId: (await makeCard()).Id, TargetType: type, TargetId: id }, { system: true });
 }
 
 describe('mergeRecords', () => {

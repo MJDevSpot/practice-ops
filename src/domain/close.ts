@@ -15,6 +15,7 @@ import { OBJECTS } from '../platform/objects';
 import { audit, create, hashOf, loadRaw, update } from '../platform/records';
 import { projectFinancials, shapeFinancials } from './contracts';
 import { addDays, getSettings, monthEnd, monthOf, monthStart, periodFor } from './core';
+import { contractsWithoutInvoice, invoicesSynced, OVERDUE_REVIEW_DAYS, overdueInvoices } from './invoices';
 
 export const CLOSE_STEPS = [
   { step: 1, name: 'Cutoff', purpose: 'Everything that happened in the month is recorded: time, expenses and deliveries.' },
@@ -177,12 +178,37 @@ async function findings(ctx: Ctx, p: Row): Promise<Finding[]> {
 
   // Steps 4 and 5 need a finished month.
   if (ended) {
-    const earning = contracts.filter((c) => (finBy.get(c.project_id)?.revenue ?? 0) !== 0).map((c) => c.name);
+    const earningRows = [...new Map(contracts.filter((c) => (finBy.get(c.project_id)?.revenue ?? 0) !== 0).map((c) => [c.id, c])).values()];
+    const earning = earningRows.map((c) => c.name);
+    const synced = await invoicesSynced(ctx);
     if (earning.length) {
+      // A person always confirms the month's invoices went out. Mirrored invoices sharpen the question and can add a
+      // blocker of their own, but they never answer it: an engagement billed in advance is invoiced the month before,
+      // so "an invoice exists nearby" is not proof that this month's was sent.
+      let known = '';
+      let fp = hashOf(earning).slice(0, 12);
+      if (synced) {
+        const ids = earningRows.map((c) => c.id);
+        const notThisMonth = await contractsWithoutInvoice(ctx, ids, from, to);
+        const notNearby = await contractsWithoutInvoice(ctx, ids, monthStart(monthOf(addDays(from, -1))), to);
+        const names = (list: string[]) => earningRows.filter((c) => list.includes(c.id)).map((c) => c.name);
+        const missing = names(notNearby);
+        if (missing.length) {
+          out.push({ key: 'cash.invoices.missing', step: 4, kind: 'Check', severity: 'Blocker', assigneeId: closer, fixHref: `/financials/bank/customers`,
+            title: `${plural(missing.length, 'contract')} earning revenue in ${month} ${missing.length === 1 ? 'has' : 'have'} no invoice`,
+            detail: `No Mercury invoice dated in ${month} or the month before is linked to: ${missing.join(', ')}. Send the invoice from Mercury and sync, or link an invoice that was sent to its contract.`,
+            fingerprint: hashOf(missing).slice(0, 16) });
+        }
+        const elsewhere = names(notThisMonth.filter((id) => !notNearby.includes(id)));
+        known = elsewhere.length
+          ? ` Mercury shows no invoice dated in ${month} for: ${elsewhere.join(', ')}; the latest is from the month before, which is right only if that engagement is billed in advance.`
+          : ' Mercury shows an invoice dated this month for each of them.';
+        fp = hashOf([earning, notThisMonth]).slice(0, 12);
+      }
       out.push({ key: 'cash.invoices', step: 4, kind: 'Attestation', severity: 'Blocker', assigneeId: closer,
         title: `Have all invoices for ${month} gone out from Mercury?`,
-        detail: `Contracts that earned revenue this month: ${earning.join(', ')}. Engagements billed in advance should also have next month's invoice out.`,
-        choices: ['Yes, all sent'], fingerprint: `v${p.Version}|${hashOf(earning).slice(0, 12)}` });
+        detail: `Contracts that earned revenue this month: ${earning.join(', ')}.${known} Engagements billed in advance should also have next month's invoice out.`,
+        choices: ['Yes, all sent'], fingerprint: `v${p.Version}|${fp}` });
     }
     // Mercury Books is the ledger of record: it categorizes and reconciles every transaction. Practice Ops asks for that to
     // be confirmed, and itself checks only what Books cannot know: which contract each client payment belongs to.
@@ -211,6 +237,16 @@ async function findings(ctx: Ctx, p: Row): Promise<Finding[]> {
         out.push({ key: 'bank.expenses', step: 4, kind: 'Question', severity: 'Review', assigneeId: closer, fixHref: href,
           title: `${plural(Number(unpaid!.n), 'expense')} in ${month} ${Number(unpaid!.n) === 1 ? 'has' : 'have'} no bank transaction. ${Number(unpaid!.n) === 1 ? 'Was it' : 'Were they'} paid another way?`,
           detail: 'A project expense paid from Mercury should be matched to its transaction. If it was paid from somewhere else, say so.', choices: ['Yes, paid outside Mercury'], fingerprint: unpaid!.n });
+      }
+    }
+
+    if (synced) {
+      const late = await overdueInvoices(ctx, to);
+      if (late.length) {
+        out.push({ key: 'review.overdue', step: 5, kind: 'Question', severity: 'Review', assigneeId: closer, fixHref: `/financials/bank?period=${ym}#receivables`,
+          title: `${plural(late.length, 'invoice')} ${late.length === 1 ? 'is' : 'are'} more than ${OVERDUE_REVIEW_DAYS} days overdue. ${late.length === 1 ? 'Is it' : 'Are they'} being followed up?`,
+          detail: `${late.slice(0, 12).map((l) => `Invoice ${l.number}${l.customer ? ` (${l.customer})` : ''}, due ${shortDay(l.due)}`).join('; ')}${late.length > 12 ? `; and ${late.length - 12} more` : ''}. Revenue already earned is not changed by this; it is a question of collecting it.`,
+          choices: ['Yes, being followed up'], fingerprint: hashOf(late.map((l) => l.id)).slice(0, 16) });
       }
     }
 

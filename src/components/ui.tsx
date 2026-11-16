@@ -16,7 +16,7 @@ export function Button({ variant = 'secondary', size = 'md', className, ...p }: 
         variant === 'primary' && 'bg-navy text-white shadow-card hover:bg-navy-soft',
         variant === 'secondary' && 'border border-rule bg-surface text-ink shadow-card hover:border-ink/40',
         variant === 'ghost' && 'text-ink hover:bg-ink/[0.06]',
-        variant === 'decision' && 'bg-gold text-navy-deep shadow-card ring-1 ring-inset ring-ink/15 hover:brightness-[1.04]',
+        variant === 'decision' && 'bg-gold text-on-gold shadow-card ring-1 ring-inset ring-ink/15 hover:brightness-[1.04]',
         variant === 'danger' && 'border border-signal/30 bg-surface text-signal hover:bg-signal-wash',
         className,
       )}
@@ -105,6 +105,33 @@ export function EmptyState({ title, children, action }: { title: string; childre
 
 export function RecordLink({ href, children }: { href: string; children: React.ReactNode }) {
   return <Link href={href} className="font-semibold text-ink underline decoration-rule decoration-2 underline-offset-4 transition-colors hover:decoration-navy">{children}</Link>;
+}
+
+/** Placeholder shown while a screen loads: a title bar plus `rows` card rows, announced to screen readers as "Loading". */
+export function LoadingSkeleton({ rows = 5, stats = 0 }: { rows?: number; stats?: number }) {
+  return (
+    <div aria-busy="true" aria-live="polite" className="animate-pulse">
+      <span className="sr-only">Loading</span>
+      <div className="mb-8 space-y-3" aria-hidden>
+        <div className="h-8 w-56 rounded-md bg-ink/[0.08]" />
+        <div className="h-4 w-80 max-w-full rounded bg-ink/[0.06]" />
+      </div>
+      {stats > 0 && (
+        <div className="mb-6 grid gap-px overflow-hidden rounded-xl border border-rule bg-rule-soft sm:grid-cols-2 lg:grid-cols-4" aria-hidden>
+          {Array.from({ length: stats }, (_, i) => <div key={i} className="h-24 bg-surface" />)}
+        </div>
+      )}
+      <div className="overflow-hidden rounded-xl border border-rule bg-surface shadow-card" aria-hidden>
+        {Array.from({ length: rows }, (_, i) => (
+          <div key={i} className="flex items-center gap-4 border-t border-rule-soft px-4 py-4 first:border-t-0">
+            <div className="h-4 w-1/3 rounded bg-ink/[0.08]" />
+            <div className="h-4 w-1/5 rounded bg-ink/[0.06]" />
+            <div className="ml-auto h-4 w-16 rounded bg-ink/[0.06]" />
+          </div>
+        ))}
+      </div>
+    </div>
+  );
 }
 
 export function Meter({ value, max, label }: { value: number; max: number; label: string }) {

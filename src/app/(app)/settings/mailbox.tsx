@@ -10,7 +10,15 @@ import { mailboxNotice } from './mailbox-notice';
 export interface MailboxRow {
   Id: string; EmailAddress: string; Provider: string; Status: 'Connected' | 'Needs attention' | 'Disconnected';
   SyncMail: boolean; SyncCalendar: boolean; StoreBodies: boolean; ExcludedDomains: string[] | null; LastSyncAt: string | null; LastError: string | null;
+  GrantedScopes?: string | null;
 }
+
+/** Mirrors canSend in src/integrations/mailbox/send.ts (a client component cannot import it): gmail.send granted. */
+const GMAIL_SEND_SCOPE = 'https://www.googleapis.com/auth/gmail.send';
+const sendGranted = (m: MailboxRow) => (m.GrantedScopes ?? '').split(/\s+/).includes(GMAIL_SEND_SCOPE);
+/** Mirrors canWriteCalendar in src/integrations/mailbox/calendar.ts: calendar.events (or full calendar access) granted. */
+const CALENDAR_WRITE_SCOPES = ['https://www.googleapis.com/auth/calendar.events', 'https://www.googleapis.com/auth/calendar'];
+const calendarGranted = (m: MailboxRow) => (m.GrantedScopes ?? '').split(/\s+/).some((x) => CALENDAR_WRITE_SCOPES.includes(x));
 
 function Connection({ m }: { m: MailboxRow }) {
   const act = useAct();
@@ -30,12 +38,24 @@ function Connection({ m }: { m: MailboxRow }) {
       <div className="flex flex-wrap items-center gap-2">
         <div className="font-semibold">{m.EmailAddress}</div>
         <span className="text-[14px] text-ink-soft">{m.Provider}</span>
-        <span className={cx('rounded-full px-2 py-0.5 text-[12px] font-semibold', m.Status === 'Connected' ? 'bg-cloud-deep text-ink-soft' : m.Status === 'Needs attention' ? 'bg-gold text-navy-deep' : 'bg-signal-wash text-signal')}>{m.Status}</span>
+        <span className={cx('rounded-full px-2 py-0.5 text-[12px] font-semibold', m.Status === 'Connected' ? 'bg-cloud-deep text-ink-soft' : m.Status === 'Needs attention' ? 'bg-gold text-on-gold' : 'bg-signal-wash text-signal')}>{m.Status}</span>
         <span className="flex-1" />
         {m.Status === 'Needs attention' && <a className="inline-flex h-8 items-center rounded-md bg-navy px-3 text-[13px] font-semibold text-white" href="/api/mailbox/connect">Reconnect</a>}
         {live && <ConfirmButton label="Disconnect" title={`Disconnect ${m.EmailAddress}?`} body="Sync stops and the stored sign-in is erased. Mail already saved stays." confirmLabel="Disconnect" done="Mailbox disconnected" run={() => disconnectMailboxAction(m.Id)} />}
       </div>
       {m.Status === 'Needs attention' && m.LastError && <p className="mt-2 text-[14px] text-ink-soft">{m.LastError}</p>}
+      {m.Status === 'Connected' && !sendGranted(m) && (
+        <div className="mt-2 flex flex-wrap items-center gap-2 rounded-md border border-rule-soft bg-cloud-deep px-3 py-2">
+          <span className="flex-1 text-[14px] text-ink">Reconnect to send from this mailbox</span>
+          <a className="inline-flex h-8 items-center rounded-md bg-navy px-3 text-[13px] font-semibold text-white" href={`/api/mailbox/connect?reconnect=${encodeURIComponent(m.Id)}`}>Reconnect</a>
+        </div>
+      )}
+      {m.Status === 'Connected' && !calendarGranted(m) && (
+        <div className="mt-2 flex flex-wrap items-center gap-2 rounded-md border border-rule-soft bg-cloud-deep px-3 py-2">
+          <span className="flex-1 text-[14px] text-ink">Reconnect to take bookings</span>
+          <a className="inline-flex h-8 items-center rounded-md bg-navy px-3 text-[13px] font-semibold text-white" href={`/api/mailbox/connect?calendar=${encodeURIComponent(m.Id)}`}>Reconnect</a>
+        </div>
+      )}
       <p className="mt-1 text-[14px] text-ink-soft">{m.LastSyncAt ? `Last synced ${new Date(m.LastSyncAt).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}` : 'Not synced yet'}</p>
       {live && (
         <div className="mt-3 border-t border-rule-soft pt-3">

@@ -90,8 +90,18 @@ Spending can still be given a reason on the Bank page, but nothing requires it.
 The two report revenue differently on purpose: Mercury Books shows cash received, Practice Ops shows revenue earned on
 the contract schedule. The gap between them is unbilled or unpaid work.
 
-The Mercury client can list accounts, credit accounts and transactions and nothing else; a test fails the build if it
-gains any other verb, host or path. Not built: matching by Mercury invoice, Stripe payout breakdown.
+The Mercury client can list accounts, credit accounts, transactions, invoices, invoice customers and the payments on an
+invoice, and nothing else; a test fails the build if it gains any other verb, host or path.
+
+Invoices sent from Mercury's invoicing are mirrored on each sync (`src/domain/invoices.ts`). A person maps each Mercury
+customer to an account once; after that an invoice links to a contract on its own only when that account has exactly one
+contract in force on the invoice date, and otherwise waits for a person. A payment received that equals an open (or just
+paid) invoice, or the invoice less the card fee (2.9% + $0.30, within a cent), within 45 days of the invoice date is
+offered as a match to that invoice's contract, with the reason in words; two fitting invoices offer nothing. A person
+confirms every match. A match made from an invoice keeps the invoice and the fee withheld, so collected is reported gross
+with fees beside it. Once invoices are synced, the close checks that every contract earning revenue in the month has an
+invoice dated that month or the month before (instead of asking), and asks about invoices more than 30 days overdue.
+Not built: Stripe payout breakdown (one deposit covering several invoices).
 
 ## Timing
 

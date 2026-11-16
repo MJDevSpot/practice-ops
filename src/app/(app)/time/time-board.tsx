@@ -15,14 +15,14 @@ interface Entry {
 }
 interface Props {
   from: string; today: string; prevWeek: string; nextWeek: string; entries: Entry[]; tasks: { Id: string; Name: string; ProjectId: string }[];
-  prefill: { project?: string; minutes?: number }; requireCategory: boolean;
+  prefill: { project?: string; minutes?: number }; requireCategory: boolean; initialDay?: string;
 }
 type Change = { add: Entry } | { remove: string } | { patch: Partial<Entry> & { Id: string } };
 
 const addDays = (d: string, n: number) => new Date(Date.parse(`${d}T00:00:00Z`) + n * 864e5).toISOString().slice(0, 10);
 const fmtDay = (d: string, o: Intl.DateTimeFormatOptions) => new Date(`${d}T12:00:00Z`).toLocaleDateString('en-US', { timeZone: 'UTC', ...o });
 
-export function TimeBoard({ from, today, prevWeek, nextWeek, entries, tasks, prefill, requireCategory }: Props) {
+export function TimeBoard({ from, today, prevWeek, nextWeek, entries, tasks, prefill, requireCategory, initialDay }: Props) {
   const act = useAct();
   const toast = useToast();
   const [, start] = useTransition();
@@ -30,7 +30,7 @@ export function TimeBoard({ from, today, prevWeek, nextWeek, entries, tasks, pre
   const [list, change] = useOptimistic(entries, (cur: Entry[], c: Change) =>
     'add' in c ? [c.add, ...cur] : 'remove' in c ? cur.filter((e) => e.Id !== c.remove) : cur.map((e) => (e.Id === c.patch.Id ? { ...e, ...c.patch } : e)));
 
-  const [date, setDate] = useState(days.includes(today) ? today : days[0]!);
+  const [date, setDate] = useState(initialDay && days.includes(initialDay) ? initialDay : days.includes(today) ? today : days[0]!);
   const [project, setProject] = useState(prefill.project ?? '');
   const [duration, setDuration] = useState(prefill.minutes ? fmtHours(prefill.minutes) : '');
   const formRef = useRef<HTMLFormElement>(null);
@@ -96,7 +96,7 @@ export function TimeBoard({ from, today, prevWeek, nextWeek, entries, tasks, pre
           const future = d > today;
           return (
             <button key={d} role="radio" aria-checked={date === d} disabled={future} onClick={() => setDate(d)}
-              className={cx('group relative overflow-hidden rounded-lg border px-2 pb-2 pt-2.5 text-left transition-all md:px-3.5', date === d ? 'border-ink bg-surface shadow-card ring-1 ring-ink' : 'border-rule bg-white/60 hover:border-ink/40 hover:bg-surface', future && 'opacity-45')}>
+              className={cx('group relative overflow-hidden rounded-lg border px-2 pb-2 pt-2.5 text-left transition-all md:px-3.5', date === d ? 'border-ink bg-surface shadow-card ring-1 ring-ink' : 'border-rule bg-surface/60 hover:border-ink/40 hover:bg-surface', future && 'opacity-45')}>
               <div className="text-[12px] font-semibold uppercase tracking-wider text-ink-soft">{fmtDay(d, { weekday: 'short' })}{d === today && <span className="ml-1.5 normal-case tracking-normal text-ink">today</span>}</div>
               <div className="num mt-0.5 font-display text-[19px] font-extrabold text-ink">{mins ? fmtHours(mins) : <span className="text-ink-soft/50">0:00</span>}</div>
               <div className="mt-2 h-1 rounded-full bg-cloud-deep"><div className="h-full rounded-full bg-navy transition-[width] duration-500" style={{ width: `${(mins / max) * 100}%` }} /></div>

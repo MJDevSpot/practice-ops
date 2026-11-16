@@ -6,14 +6,22 @@ import * as close from '../domain/close';
 import * as contracts from '../domain/contracts';
 import { getSettings, monthEnd, monthOf, monthStart, periodFor, setSetting, weekStartOf, addDays, type Settings } from '../domain/core';
 import * as time from '../domain/time';
+import * as expenses from '../domain/expenses';
 import { dryRun, need, today, withTx, type Ctx } from '../platform/context';
 import { invalid, OpsError } from '../platform/errors';
 import { parseDuration } from '../platform/money';
 import * as rec from '../platform/records';
 import { cents, date, filter, hundredths, ref, tool, values, type ToolDef } from './tool-kit';
 import { BANK_TOOLS } from './bank-tools';
+import { CLIENT_TOOLS } from './client-tools';
 import { PLATFORM_TOOLS } from './platform-tools';
 import { CRM_TOOLS } from './crm-tools';
+import { BASECAMP_TOOLS } from './basecamp-tools';
+import { BOARD_TOOLS } from './board-tools';
+import { MARKETING_TOOLS } from './marketing-tools';
+import { P3_TOOLS } from './p3-tools';
+import { P4_TOOLS } from './p4-tools';
+import { P5_TOOLS } from './p5-tools';
 
 export type { Kind, ToolDef } from './tool-kit';
 const durationArgs = {
@@ -145,6 +153,22 @@ const CORE_TOOLS: ToolDef[] = [
       return { action: 'Approve time', entries: records.length, minutes: records.reduce((n, r) => n + r.DurationMinutes, 0), names: records.map((r) => r.Name).sort() };
     },
     run: (ctx, a) => time.approveTime(ctx, a.ids),
+  }),
+  tool({
+    name: 'week_grid', title: 'Week of time as a grid', kind: 'read',
+    input: { weekOf: date('Any day in the week').optional(), user: z.string().optional().describe('A person (needs "View all time"). Defaults to you.') },
+    description: 'One person\'s week as rows (project + task + category) by day, in minutes, with row, day, grand and billable totals and locked cells. Defaults to this week.',
+    run: (ctx, a) => time.weekGrid(ctx, { weekOf: a.weekOf ?? today(ctx), user: a.user }),
+  }),
+  tool({
+    name: 'list_time_awaiting_approval', title: 'Time awaiting approval', kind: 'read', input: {},
+    description: 'Draft and Submitted time grouped by person and week, in minutes. Needs "Approve time". Empty when time is auto-approved. Approve with approve_time.',
+    run: (ctx) => time.approvalQueue(ctx),
+  }),
+  tool({
+    name: 'list_expenses', title: 'List expenses', kind: 'read', input: { month: z.string().optional().describe('YYYY-MM; defaults to this month') },
+    description: 'Project expenses for a month with totals by project and category. Amounts are integer cents and are left out without "View cost and margin".',
+    run: (ctx, a) => expenses.listExpenses(ctx, { month: a.month }),
   }),
 
   // ── Projects and tasks ────────────────────────────────────────────────────────────────────────────
@@ -398,7 +422,8 @@ const CORE_TOOLS: ToolDef[] = [
 
 // ── Execution: dry run, idempotency, and the two-step confirmation, applied uniformly ────────────────
 /** Every tool the server exposes: the core practice tools, then the Phase 0 platform tools. */
-export const TOOLS: ToolDef[] = [...CORE_TOOLS, ...BANK_TOOLS, ...PLATFORM_TOOLS, ...CRM_TOOLS];
+export const TOOLS: ToolDef[] = [...CORE_TOOLS, ...BANK_TOOLS, ...CLIENT_TOOLS, ...PLATFORM_TOOLS, ...CRM_TOOLS, ...BASECAMP_TOOLS, ...BOARD_TOOLS, ...MARKETING_TOOLS, ...P3_TOOLS,
+  ...P4_TOOLS, ...P5_TOOLS];
 
 export const COMMON_WRITE = {
   dry_run: z.boolean().optional().describe('True: run every check and return exactly what would change, then change nothing.'),
@@ -408,7 +433,7 @@ export const COMMON_HUMAN = {
   ...COMMON_WRITE,
   confirmation_token: z.string().optional().describe('Omit to prepare: you get a summary and a token. Show the summary to the person; pass the token only after they explicitly confirm.'),
 };
-export const inputShape = (t: ToolDef): z.ZodRawShape => ({ ...t.input, ...(t.kind === 'human' ? COMMON_HUMAN : t.kind === 'write' ? COMMON_WRITE : {}) });
+export const inputShape = (t: ToolDef): z.ZodRawShape => ({ ...t.input, ...(t.kind === 'human' || t.humanWhen ? COMMON_HUMAN : t.kind === 'write' ? COMMON_WRITE : {}) });
 
 const TOKEN_MINUTES = 10;
 
@@ -432,8 +457,10 @@ export async function runTool(ctx: Ctx, t: ToolDef, raw: unknown): Promise<unkno
     }
   }
 
-  if (t.kind === 'human') {
-    const summary = await t.prepare!(ctx, args);
+  const human = t.kind === 'human' || (t.kind === 'write' && !!t.humanWhen && (await t.humanWhen(ctx, args)));
+  if (human) {
+    if (!t.prepare) throw new OpsError('INTERNAL', `${t.name} needs a confirmation but has no prepare step.`);
+    const summary = await t.prepare(ctx, args);
     const summaryHash = rec.hashOf(summary);
     if (!confirmation_token) {
       await dryRun(ctx, (tx) => t.run(tx, args)); // fail now, not after the person has said yes

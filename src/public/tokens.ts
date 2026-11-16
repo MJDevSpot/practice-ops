@@ -28,6 +28,11 @@ function signingSecret(): Buffer {
 
 const mac = (secret: Buffer, payload: string): Buffer => createHmac('sha256', secret).update(payload, 'utf8').digest();
 
+/** Keyed hash (HMAC-SHA256, first 32 hex chars) so stored keys never hold a raw value such as an IP address. */
+export function keyedHash(value: string): string {
+  return mac(signingSecret(), `keyed-hash:${value}`).toString('hex').slice(0, 32);
+}
+
 export function signToken(purpose: string, data: Record<string, unknown>, ttlSeconds: number, now: Date = new Date()): string {
   const secret = signingSecret();
   const e = Math.floor(now.getTime() / 1000) + Math.floor(ttlSeconds);

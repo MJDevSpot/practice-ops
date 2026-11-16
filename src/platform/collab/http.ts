@@ -5,6 +5,7 @@ const STATUS: Record<ErrorCode, number> = {
   PERMISSION_DENIED: 403, NOT_FOUND: 404, VALIDATION: 400, AMBIGUOUS: 409, CONFLICT: 409, PERIOD_CLOSED: 409,
   CONFIRMATION_REQUIRED: 409, CONFIRMATION_INVALID: 409, UNAUTHENTICATED: 401, UNSUPPORTED: 422, RATE_LIMITED: 429, UNAVAILABLE: 503,
   INTERNAL: 500,
+  TOKEN_REVOKED: 409, // Phase 5: an ad platform refused the stored token; reconnect.
 };
 
 /** Turns any thrown value into the envelope {ok:false, error:{code,message,hint}}; unknown errors are logged and reported as INTERNAL. */

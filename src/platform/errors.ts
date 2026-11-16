@@ -1,7 +1,8 @@
 /** Stable error codes: every failure carries a code, a plain sentence, and what to do next. */
 export type ErrorCode =
   | 'PERMISSION_DENIED' | 'NOT_FOUND' | 'VALIDATION' | 'AMBIGUOUS' | 'CONFLICT' | 'PERIOD_CLOSED'
-  | 'CONFIRMATION_REQUIRED' | 'CONFIRMATION_INVALID' | 'UNAUTHENTICATED' | 'UNSUPPORTED' | 'RATE_LIMITED' | 'UNAVAILABLE' | 'INTERNAL';
+  | 'CONFIRMATION_REQUIRED' | 'CONFIRMATION_INVALID' | 'UNAUTHENTICATED' | 'UNSUPPORTED' | 'RATE_LIMITED' | 'UNAVAILABLE' | 'INTERNAL'
+  | 'TOKEN_REVOKED';
 
 export class OpsError extends Error {
   constructor(

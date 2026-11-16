@@ -2,6 +2,7 @@ import { CircleCheck, CircleDashed, CircleDot, Lock } from 'lucide-react';
 import Link from 'next/link';
 import { screenCtx } from '@/auth/session';
 import { CloseItem, ClosePeriodPanel, ReopenPeriodPanel, RunChecksButton, type CloseItemView } from '@/components/close-items';
+import { ExportLink } from '@/components/export-link';
 import { Card, cx, EmptyState, PageHeader, RecordLink, Stat, StatusBadge } from '@/components/ui';
 import { fmtHours, fmtMoney } from '@/platform/money';
 import { close, has } from '@/services';
@@ -45,7 +46,7 @@ export default async function Page({ searchParams }: { searchParams: Promise<{ p
             className={cx('flex shrink-0 items-center gap-2 rounded-lg border px-3 py-2 text-[14px] font-semibold transition-colors', p.period === ym ? 'border-ink bg-surface shadow-card' : 'border-rule text-ink-soft hover:border-ink/40')}>
             {p.status === 'Closed' ? <Lock className="size-3.5" aria-hidden /> : null}
             {p.label}
-            {p.status !== 'Closed' && p.ended && p.openItems > 0 && <span className="num rounded-full bg-gold px-1.5 text-[12px] text-navy-deep" aria-label={`${p.openItems} open items`}>{p.openItems}</span>}
+            {p.status !== 'Closed' && p.ended && p.openItems > 0 && <span className="num rounded-full bg-gold px-1.5 text-[12px] text-on-gold" aria-label={`${p.openItems} open items`}>{p.openItems}</span>}
           </Link>
         ))}
       </div>
@@ -59,6 +60,7 @@ export default async function Page({ searchParams }: { searchParams: Promise<{ p
           </div>
           <div className="flex items-center gap-2">
             {has(ctx, 'bank.view') && <Link href={`/financials/bank?period=${ym}`} className="rounded-md border border-rule px-3 py-1.5 text-[13px] font-semibold text-ink hover:border-ink/40">Bank</Link>}
+            {has(ctx, 'close.export') && <ExportLink href={`/api/export/period?ym=${ym}`} label="Export report (CSV)" />}
             {status.period.Status !== 'Closed' && canManage && <RunChecksButton period={ym} />}
             {status.period.Status === 'Closed' && has(ctx, 'close.reopenPeriods') && <ReopenPeriodPanel period={ym} label={status.period.Label} />}
           </div>

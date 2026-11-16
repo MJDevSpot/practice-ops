@@ -1,4 +1,6 @@
 import { SignOutButton } from '@clerk/nextjs';
+import { redirect } from 'next/navigation';
+import { portalCtx } from '@/auth/portal-session';
 import { CLERK_ENABLED, DEV_AUTH, screenCtx } from '@/auth/session';
 import { Shell } from '@/components/shell';
 import { Button, Card, EmptyState } from '@/components/ui';
@@ -12,6 +14,9 @@ export default async function AppLayout({ children }: { children: React.ReactNod
     ctx = await screenCtx();
   } catch (e) {
     if (!(e instanceof OpsError) || e.code !== 'UNAUTHENTICATED') throw e;
+    // A client contact who lands on a staff address belongs in the portal.
+    const client = await portalCtx().catch(() => null);
+    if (client) redirect('/portal');
     // Signed in to Clerk, but not a Practice Ops user. Say so plainly and offer the way out.
     return (
       <main className="mx-auto flex min-h-dvh max-w-xl items-center px-4">

@@ -4,7 +4,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { rows } from '../src/db/client';
 import { listBank, matchTransaction, syncBank, unmatchTransaction } from '../src/domain/bank';
 import { answerCloseItem, closePeriod, closeStatus, runCloseChecks } from '../src/domain/close';
-import { setMercuryTransport, type MercuryFetch } from '../src/integrations/mercury';
+import { ALLOWED, setMercuryTransport, type MercuryFetch } from '../src/integrations/mercury';
 import { create } from '../src/platform/records';
 import { loadRetainerClient } from './fixtures/retainer-client';
 import { addUser, world, type World } from './helpers';
@@ -55,6 +55,11 @@ describe('Mercury is read-only', () => {
     expect(src).not.toMatch(/method:\s*['"](POST|PUT|PATCH|DELETE)/i);
     expect(src).not.toMatch(/send-money|\/transfer|\/recipient|request-send/i);
     expect(src.match(/https?:\/\/[a-z0-9.-]+/gi)?.every((u) => u === 'https://api.mercury.com')).toBe(true);
+    // The allowlist, exactly: list and read paths only. Adding a path means changing this line on purpose.
+    expect(ALLOWED.map(String)).toEqual([
+      '/^\\/accounts$/', '/^\\/credit$/', '/^\\/transactions$/', '/^\\/account\\/[0-9a-f-]{36}\\/transactions$/',
+      '/^\\/ar\\/invoices$/', '/^\\/ar\\/customers$/', '/^\\/ar\\/invoices\\/[0-9a-f-]{36}\\/payments$/',
+    ]);
   });
 
   it('says so plainly when no token is set, and when Mercury refuses the token', async () => {

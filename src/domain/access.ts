@@ -98,6 +98,7 @@ registerHooks('ProjectTask', {
     if (finished && !next.CompletedDate) next.CompletedDate = today(ctx);
     if (!finished && prev?.CompletedDate && next.CompletedDate === prev.CompletedDate) next.CompletedDate = null;
     next.Rank ??= String(ctx.now.getTime());
+    if (next.WaitingOnClient && next.Visibility !== 'Client') throw invalid('Only a task shared with the client can be waiting on them.', 'Share the task with the client first.');
   },
 });
 

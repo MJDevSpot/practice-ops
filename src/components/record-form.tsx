@@ -10,7 +10,7 @@ import { useAct } from './shell';
 import { Button } from './ui';
 
 export interface FormField {
-  name: string; label: string; type?: 'text' | 'date' | 'select' | 'money' | 'quantity' | 'number' | 'textarea' | 'url';
+  name: string; label: string; type?: 'text' | 'date' | 'select' | 'money' | 'quantity' | 'number' | 'textarea' | 'url' | 'bool';
   options?: { value: string; label: string }[]; required?: boolean; default?: string; help?: string; half?: boolean;
 }
 type Kind =
@@ -37,6 +37,7 @@ export function RecordForm({ title, lead, trigger, fields, decision, submitLabel
       if (f.type === 'money') { const c = parseMoney(raw); if (c == null) return setError(`${f.label} should be an amount like 4,000 or 4000.50.`); v[f.name] = c; }
       else if (f.type === 'quantity') { const q = parseQuantity(raw); if (q == null) return setError(`${f.label} should be a number like 6 or 1.5.`); v[f.name] = q; }
       else if (f.type === 'number') v[f.name] = Number(raw);
+      else if (f.type === 'bool') v[f.name] = raw === 'true';
       else v[f.name] = raw;
     }
     const s = (k: string) => v[k] as string;
@@ -68,9 +69,10 @@ export function RecordForm({ title, lead, trigger, fields, decision, submitLabel
             {fields.map((f, i) => (
               <div key={f.name} className={f.half ? 'col-span-1' : 'col-span-2'}>
                 <label className="label" htmlFor={`rf-${f.name}`}>{f.label}{f.required && <span className="font-normal"> (required)</span>}</label>
-                {f.type === 'select' ? (
+                {f.type === 'select' || f.type === 'bool' ? (
                   <select id={`rf-${f.name}`} name={f.name} className="field" required={f.required} defaultValue={f.default ?? ''} autoFocus={i === 0}>
-                    {!f.required && <option value="">None</option>}{f.options?.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
+                    {!f.required && <option value="">None</option>}
+                    {(f.type === 'bool' ? f.options ?? [{ value: 'true', label: 'Yes' }, { value: 'false', label: 'No' }] : f.options)?.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
                   </select>
                 ) : f.type === 'textarea' ? (
                   <textarea id={`rf-${f.name}`} name={f.name} className="field h-24 py-2" defaultValue={f.default} />

@@ -4,6 +4,7 @@ import { screenCtx } from '@/auth/session';
 import { addDealContactAction, addDealLineAction } from '@/app/(app)/crm/record-actions';
 import { ActionDialog, CreateQuoteButton, QuoteStatusButtons } from '@/components/crm/client';
 import { Discussion, Properties, RecordColumns, RelatedList, Section, Timeline } from '@/components/crm/panels';
+import { DealAttributionPanel } from '@/components/reports/deal-attribution-panel';
 import { Button, PageHeader, RecordLink, StatusBadge } from '@/components/ui';
 import { fmtMoney, fmtQty } from '@/platform/money';
 import { crm, has, OpsError, records } from '@/services';
@@ -48,6 +49,7 @@ export default async function DealPage({ params, searchParams }: { params: Promi
           ]} />}
         center={<Timeline ctx={ctx} target={target} before={before} href={href} />}
         right={<>
+          <DealAttributionPanel id={id} />
           <Section title="Contacts" actions={manage && (
             <ActionDialog target={target} action={addDealContactAction} title="Add contact" trigger="Add" fields={[
               { name: 'contact', label: 'Contact name', required: true },

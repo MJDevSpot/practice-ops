@@ -3,7 +3,10 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 import { rows } from '../src/db/client';
 import { loadActor } from '../src/domain/access';
 import { withTx, type Ctx } from '../src/platform/context';
-import { backoffMs, cronAuthError, enqueue, PRUNE_KIND, register, schedule, systemCtx, tick, type JobInfo } from '../src/platform/jobs';
+import { backoffMs, cronAuthError, enqueue, listSchedules, PRUNE_KIND, register, schedule, systemCtx, tick, unschedule, type JobInfo } from '../src/platform/jobs';
+
+// Module-level marketing schedules (Phase 2) would add due jobs to every tick here; these tests cover the runner only.
+for (const name of listSchedules()) if (name !== 'platform-prune') unschedule(name); // module-level schedules (mkt.*, auto.*, score.*, web.*, booking.*) would be claimed by these ticks
 import { addUser, world, type World } from './helpers';
 
 const BASE = new Date('2026-11-12T15:00:00Z');
@@ -28,8 +31,8 @@ beforeAll(async () => {
   // Run the daily platform.prune schedule once, so later tick counts only reflect the jobs each test creates.
   await tick(w.handle.db, { now: BASE });
 });
-// Each test owns unique kinds; clear the leftovers (but keep platform.* rows so the prune slot stays used).
-beforeEach(async () => { await w.handle.db.execute(sql`delete from "job" where "kind" not like 'platform.%'`); });
+// Each test owns unique kinds; clear the leftovers (but keep platform.* and scheduled rows so schedule slots stay used).
+beforeEach(async () => { await w.handle.db.execute(sql`delete from "job" where "kind" not like 'platform.%' and coalesce("dedupe_key", '') not like 'schedule:%'`); });
 
 describe('enqueue', () => {
   it('inserts a Queued job with defaults, actor and payload', async () => {
@@ -49,10 +52,21 @@ describe('enqueue', () => {
     expect(await code(enqueue(w.owner, 'test.nobody.registered', {}))).toBe('VALIDATION');
   });
 
-  it('refuses a second registration for the same kind', () => {
+  it('refuses a second registration for the same kind in production', () => {
     const kind = kindName('dup');
     register(kind, async () => {});
-    expect(() => register(kind, async () => {})).toThrow();
+    vi.stubEnv('NODE_ENV', 'production');
+    try { expect(() => register(kind, async () => {})).toThrow(); } finally { vi.unstubAllEnvs(); }
+  });
+
+  it('replaces the handler on re-registration outside production (hot reload)', async () => {
+    const kind = kindName('replace');
+    const calls: string[] = [];
+    register(kind, async () => { calls.push('old'); });
+    expect(() => register(kind, async () => { calls.push('new'); })).not.toThrow();
+    await enqueue(w.owner, kind, {});
+    await tick(w.handle.db, { now: BASE });
+    expect(calls).toEqual(['new']);
   });
 
   it('joins the caller transaction: a rollback leaves no job, a commit keeps it', async () => {

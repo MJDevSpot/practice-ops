@@ -7,6 +7,7 @@ import { errorResponse } from '../../platform/collab/http';
 import { OpsError } from '../../platform/errors';
 import { baseUrl, configured, missingMailboxSettings } from './config';
 import { finishConnect, startConnect } from './index';
+import { startReconnect } from './send';
 
 const notConfigured = () => Response.json({
   ok: false,
@@ -14,11 +15,20 @@ const notConfigured = () => Response.json({
 }, { status: 503 });
 const redirect = (location: string) => new Response(null, { status: 302, headers: { Location: location, 'Cache-Control': 'no-store' } });
 
-/** 302 to the provider's consent screen for the signed-in user, or 503 when not configured. */
-export async function connectResponse(_req: Request, getCtx: () => Promise<Ctx>): Promise<Response> {
+/**
+ * 302 to the provider's consent screen for the signed-in user, or 503 when not configured. `?reconnect=<id>` re-consents
+ * one of the caller's own connections to add sending, `?calendar=<id>` to add calendar access for bookings (startReconnect);
+ * otherwise it starts a new connect.
+ */
+export async function connectResponse(req: Request, getCtx: () => Promise<Ctx>): Promise<Response> {
   if (!configured()) return notConfigured();
   try {
-    return redirect(await startConnect(await getCtx()));
+    const params = new URL(req.url).searchParams;
+    const reconnect = params.get('reconnect');
+    const calendar = params.get('calendar');
+    const ctx = await getCtx();
+    if (calendar) return redirect(await startReconnect(ctx, calendar, 'calendar'));
+    return redirect(reconnect ? await startReconnect(ctx, reconnect) : await startConnect(ctx));
   } catch (e) {
     return errorResponse(e, 'mailbox/connect');
   }

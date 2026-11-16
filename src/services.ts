@@ -7,17 +7,28 @@ import './domain/contracts';
 import './domain/time';
 import './domain/close';
 import './domain/bank';
+import './domain/basecamp';
+import './domain/board';
 // Phase 0 platform modules that register hooks, write listeners or job handlers at load.
 import './platform/custom-fields';
 import './platform/collab';
 import './integrations/webhooks';
 // Phase 1 CRM: hooks, job handlers and the mailbox adapter.
 import './crm';
+import './integrations/google-ads'; // P5: ad adapters register before ads-import checks configured()
+import './integrations/meta';
+import './integrations/linkedin';
+import './marketing';
+import './automation';
 import { migrate, openNeon, openPglite, type DbHandle } from './db/client';
 import { databasePolicy } from './db/policy';
 import { loadActor } from './domain/access';
 import { bootstrap, ensureOwnerGrants, seedDemo } from './domain/seed';
 import { ensureCrmSetup } from './crm/grants';
+import { ensureMarketingSetup, ensureP3Setup } from './marketing/setup';
+import { ensureP5Setup } from './marketing/setup';
+import { ensureAutomationSetup } from './automation/setup';
+import { ensureP4Setup } from './marketing/sms-setup';
 import { makeCtx, type Channel, type Ctx } from './platform/context';
 import { OpsError } from './platform/errors';
 import { SITE } from './site/config';
@@ -28,6 +39,10 @@ export * as contracts from './domain/contracts';
 export * as time from './domain/time';
 export * as close from './domain/close';
 export * as bank from './domain/bank';
+export * as basecamp from './domain/basecamp';
+export * as board from './domain/board';
+export * as clientView from './domain/client-view';
+export * as portalAccess from './domain/portal-access';
 export * as core from './domain/core';
 export * as jobs from './platform/jobs';
 export * as ledger from './platform/ledger';
@@ -37,6 +52,15 @@ export * as collab from './platform/collab';
 export * as apiKeys from './platform/api-keys';
 export * as webhooks from './integrations/webhooks';
 export * as crm from './crm';
+export * as marketing from './marketing';
+export * as automation from './automation';
+export * as ads from './marketing/ads-index';
+export * as reports from './marketing/reports-index';
+export * as expenses from './domain/expenses';
+export * as exports from './domain/exports';
+export * as rateLimit from './public/ratelimit';
+export * as invoices from './domain/invoices';
+export { unappliedMigrations } from './db/client';
 export { OpsError } from './platform/errors';
 export { dryRun, has, makeCtx, today, withTx, type Ctx } from './platform/context';
 
@@ -54,6 +78,11 @@ async function open(): Promise<DbHandle> {
   await bootstrap(handle.db, { firstName: process.env.OPS_OWNER_FIRST_NAME ?? SITE.ownerFirstName, lastName: process.env.OPS_OWNER_LAST_NAME, email });
   await ensureOwnerGrants(handle.db);
   await ensureCrmSetup(handle.db);
+  await ensureMarketingSetup(handle.db);
+  await ensureP3Setup(handle.db);
+  await ensureP5Setup(handle.db);
+  await ensureAutomationSetup(handle.db);
+  await ensureP4Setup(handle.db);
   // Fictional data only, and only where there is no real database. All or nothing, and skipped once clients exist.
   if (!url && process.env.OPS_SEED_DEMO !== 'off') {
     const owner = await loadActor(handle.db, { email });

@@ -6,6 +6,7 @@
 import type { Db } from '../db/client';
 import { OpsError, type ErrorCode } from '../platform/errors';
 import { hit } from './ratelimit';
+import { keyedHash } from './tokens';
 
 export interface PublicRouteOpts {
   /** Requests per window per IP. Default 60. */
@@ -24,6 +25,7 @@ const STATUS: Record<ErrorCode, number> = {
   PERMISSION_DENIED: 403, NOT_FOUND: 404, VALIDATION: 400, AMBIGUOUS: 409, CONFLICT: 409, PERIOD_CLOSED: 409,
   CONFIRMATION_REQUIRED: 409, CONFIRMATION_INVALID: 409, UNAUTHENTICATED: 401, UNSUPPORTED: 422, RATE_LIMITED: 429,
   UNAVAILABLE: 503, INTERNAL: 500,
+  TOKEN_REVOKED: 409, // Phase 5: an ad platform refused the stored token; reconnect.
 };
 
 function envelope(code: ErrorCode, message: string, hint?: string, status = STATUS[code], headers?: Record<string, string>): Response {
@@ -46,7 +48,7 @@ export function publicRoute(handler: PublicHandler, opts: PublicRouteOpts = {}):
       const db = await getDb();
       const now = new Date();
       const ip = clientIp(req);
-      const bucket = `${opts.bucket ?? new URL(req.url).pathname}:${ip}`;
+      const bucket = `${opts.bucket ?? new URL(req.url).pathname}:${keyedHash(ip)}`;
       const rate = await hit(db, bucket, limit, windowSeconds, now);
       if (!rate.allowed) {
         const retry = Math.min(windowSeconds, Math.max(1, Math.ceil((rate.resetAt.getTime() - now.getTime()) / 1000)));

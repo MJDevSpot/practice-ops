@@ -162,6 +162,7 @@ export const CRM_OBJECTS: ObjectDef[] = [
       SyncMail: f.bool({ default: true }), SyncCalendar: f.bool({ default: true }), StoreBodies: f.bool({ default: false }),
       ExcludedDomains: f.json(), ExcludedThreadIds: f.json(), MailCursor: f.text(), CalendarCursor: f.text(),
       LastSyncAt: f.datetime(), LastError: f.text(),
+      GrantedScopes: f.text({ help: 'Space-separated OAuth scopes granted at the last connect; sending needs gmail.send.' }),
     },
   }),
 ];

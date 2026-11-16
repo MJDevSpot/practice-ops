@@ -56,9 +56,15 @@ const handlers = new Map<string, JobHandler>();
 const failureHooks = new Map<string, NonNullable<RegisterOpts['onFailure']>>();
 const schedules = new Map<string, { everyMinutes: number; kind: string }>();
 
-/** Registers the handler for a job kind. Call at module load. A second registration for the same kind throws. */
+/**
+ * Registers the handler for a job kind. Call at module load. A second registration for the same kind throws in
+ * production; outside production (hot reload re-runs module load) it silently replaces the handler and its onFailure hook.
+ */
 export function register<P>(kind: string, handler: JobHandler<P>, opts?: RegisterOpts<P>): void {
-  if (handlers.has(kind)) throw new Error(`A job handler for "${kind}" is already registered.`);
+  if (handlers.has(kind)) {
+    if (process.env.NODE_ENV === 'production') throw new Error(`A job handler for "${kind}" is already registered.`);
+    failureHooks.delete(kind);
+  }
   handlers.set(kind, handler as JobHandler);
   if (opts?.onFailure) failureHooks.set(kind, opts.onFailure as NonNullable<RegisterOpts['onFailure']>);
 }
@@ -92,6 +98,15 @@ export async function enqueue(ctx: Ctx, kind: string, payload: unknown, opts?: E
 export function schedule(name: string, everyMinutes: number, kind: string): void {
   if (!(everyMinutes > 0)) throw new Error('A schedule needs a positive interval.');
   schedules.set(name, { everyMinutes, kind });
+}
+
+/** Names of the declared schedules (tests use it to isolate platform job tests from module-level schedules). */
+export function listSchedules(): string[] {
+  return [...schedules.keys()];
+}
+/** Removes a declared schedule; returns whether it existed. */
+export function unschedule(name: string): boolean {
+  return schedules.delete(name);
 }
 
 interface ClaimedRow { id: string; kind: string; payload: unknown; attempts: number; max_attempts: number; run_at: string | Date; dedupe_key: string | null; actor_user_id: string | null }

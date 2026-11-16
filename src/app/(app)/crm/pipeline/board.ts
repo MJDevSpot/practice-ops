@@ -76,6 +76,9 @@ export async function boardFor(ctx: Ctx, pipelineRef?: string): Promise<BoardDat
   };
 }
 
+/** Everything the deal side panel shows for one deal (see crm.deals.dealPanel). */
+export const panelFor = (ctx: Ctx, deal: string) => crm.deals.dealPanel(ctx, deal);
+
 /** Contacts to offer when a move needs a primary contact. */
 export async function contactChoices(ctx: Ctx): Promise<{ Id: string; Name: string }[]> {
   const r = await records.query(ctx, 'Contact', { fields: ['FirstName', 'LastName'], orderBy: [{ field: 'LastName' }], limit: 500 });

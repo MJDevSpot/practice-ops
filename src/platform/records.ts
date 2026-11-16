@@ -378,7 +378,7 @@ export function coerceAs(label: string, name: string, fd: FieldDef, v: unknown):
     default: {
       if (typeof v !== 'string') throw bad('text');
       const s = v.trim();
-      if (s.length > (fd.kind === 'LongText' ? 20000 : 500)) throw bad('shorter');
+      if (s.length > (fd.maxLength ?? (fd.kind === 'LongText' ? 20000 : 500))) throw bad('shorter');
       if (fd.kind === 'Email' && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(s)) throw bad('an email address');
       if (fd.kind === 'Url' && !/^https?:\/\/\S+$/i.test(s)) throw bad('a web address starting with http:// or https://');
       if (fd.kind === 'Picklist' && fd.values && !fd.values.includes(s)) throw bad(`one of: ${fd.values.join(', ')}`);
