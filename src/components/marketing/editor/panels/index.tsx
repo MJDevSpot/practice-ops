@@ -6,7 +6,9 @@ import { useAct } from '@/components/shell';
 import { Button, cx } from '@/components/ui';
 import type { Block } from '@/marketing/types';
 import { getBrandKitAction, listAssetsAction, uploadAssetAction, validateBlockAction } from '@/app/(app)/marketing/templates/actions';
+import { AudienceSection } from './audience';
 export { BrandKitPanel } from './brand-kit';
+export { AudienceSection, SmartSubject } from './audience';
 
 type Props = Record<string, unknown>;
 type Kind = 'text' | 'number' | 'select' | 'color' | 'textarea';
@@ -224,6 +226,7 @@ export function InspectorPanel({ block, onChange }: { block: Block | null; onCha
       {defs.filter((d) => !(mobile && block.type === 'html')).map((d) => (
         <Field key={d.key} id={`insp-${d.key}`} def={d} value={bag[d.key]} onSet={(v) => set(d.key, v)} error={mobile ? undefined : errors[d.key]} />
       ))}
+      {!mobile && <AudienceSection block={block} onChange={onChange} />}
     </div>
   );
 }

@@ -19,20 +19,24 @@ export const MAX_RULE_DEPTH = 6;
 export const MAX_RULE_NODES = 50;
 export const RULE_OPS = ['eq', 'ne', 'gt', 'gte', 'lt', 'lte', 'in', 'contains', 'isNull', 'notNull'] as const;
 const ENGAGEMENT_KINDS = ['opened', 'clicked', 'sent', 'none'] as const;
-const NODE_KINDS = ['all', 'any', 'not', 'field', 'inList', 'engagement', 'web', 'score'] as const;
+/** Date-only operators (#38): the value is `{ days }`. */
+export const RELATIVE_OPS = ['withinLast', 'olderThan'] as const;
+const NODE_KINDS = ['all', 'any', 'not', 'field', 'inList', 'inSegment', 'subscription', 'inJourney', 'inSequence', 'engagement', 'web', 'score'] as const;
+/** Sources whose OptIn never clears an opt-out (the same list as consent.ts). */
+const NON_PERSON_OPT_IN = ['Import', 'Agent', 'Default', 'Form', 'LeadGen'] as const;
 /** EventMatch keys a web rule may name besides `type`; all are text of at most MATCH_TEXT_MAX characters. */
 const MATCH_KEYS = ['name', 'pathPrefix', 'formId', 'linkId', 'emailId'] as const;
 const MATCH_TEXT_MAX = 512;
 const LABEL_MAX = 64;
 const SCORE_DIMENSIONS = ['fit', 'engagement'] as const;
 const SCORE_OPS = ['gte', 'lt'] as const;
-const FIELD_NAME = /^(Account\.)?(Custom\.)?[A-Z][A-Za-z0-9]{0,63}$/;
+const FIELD_NAME = /^(Account\.|Deal\.)?(Custom\.)?[A-Z][A-Za-z0-9]{0,63}$/;
 const ID = /^[a-z]{2,5}_[A-Za-z0-9_-]{1,64}$/;
 
 // ── Validation ─────────────────────────────────────────────────────────────────────────────────────
 
 const bad = (path: string, message: string) =>
-  invalid(`Segment rules are not valid at ${path || 'the top level'}: ${message}`, 'Each node is one of all, any, not, field/op/value, inList, engagement, web or score.', { path });
+  invalid(`Segment rules are not valid at ${path || 'the top level'}: ${message}`, 'Each node is one of all, any, not, field/op/value, inList, inSegment, subscription, inJourney, inSequence, engagement, web or score.', { path });
 const isPlain = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
 const join = (path: string, key: string) => (path ? `${path}.${key}` : key);
 
@@ -60,6 +64,21 @@ export function validateRules(rules: unknown): SegmentRule {
         if (typeof node.inList !== 'string' || !ID.test(node.inList)) throw bad(join(path, 'inList'), 'expected a list Id.');
         return { inList: node.inList };
       }
+      case 'inSegment': case 'inJourney': case 'inSequence': {
+        const v = node[kind];
+        if (typeof v !== 'string' || !ID.test(v)) throw bad(join(path, kind), `expected ${kind === 'inSegment' ? 'a segment' : kind === 'inJourney' ? 'a journey' : 'a sequence'} Id.`);
+        return { [kind]: v };
+      }
+      case 'subscription': {
+        const e = node.subscription;
+        const p = join(path, 'subscription');
+        if (!isPlain(e)) throw bad(p, 'expected { state: "optedOut", typeId? }.');
+        const unknown = Object.keys(e).find((k) => !['state', 'typeId'].includes(k) && e[k] !== undefined);
+        if (unknown) throw bad(`${p}.${unknown}`, `"${unknown}" is not a subscription setting.`);
+        if (e.state !== 'optedOut') throw bad(`${p}.state`, 'use optedOut.');
+        if (e.typeId !== undefined && (typeof e.typeId !== 'string' || !ID.test(e.typeId))) throw bad(`${p}.typeId`, 'expected a subscription type Id.');
+        return { subscription: { state: 'optedOut', ...(e.typeId !== undefined ? { typeId: e.typeId as string } : {}) } };
+      }
       case 'engagement': {
         const e = node.engagement;
         const p = join(path, 'engagement');
@@ -77,9 +96,15 @@ export function validateRules(rules: unknown): SegmentRule {
         if (typeof node.field !== 'string' || !FIELD_NAME.test(node.field)) {
           throw bad(join(path, 'field'), 'expected a field name such as Email, Account.Industry or Custom.Tier.');
         }
-        if (!RULE_OPS.includes(node.op as never)) throw bad(join(path, 'op'), `use one of ${RULE_OPS.join(', ')}.`);
-        const op = node.op as (typeof RULE_OPS)[number];
+        if (!RULE_OPS.includes(node.op as never) && !RELATIVE_OPS.includes(node.op as never)) throw bad(join(path, 'op'), `use one of ${[...RULE_OPS, ...RELATIVE_OPS].join(', ')}.`);
+        const op = node.op as (typeof RULE_OPS)[number] | (typeof RELATIVE_OPS)[number];
         const vp = join(path, 'value');
+        if (op === 'withinLast' || op === 'olderThan') {
+          const v = node.value;
+          if (!isPlain(v) || Object.keys(v).some((k) => k !== 'days')) throw bad(vp, `${op} needs { days }.`);
+          if (!wholeIn(v.days, 1, 3650)) throw bad(`${vp}.days`, 'expected whole days from 1 to 3650.');
+          return { field: node.field, op, value: { days: v.days } };
+        }
         if (op === 'isNull' || op === 'notNull') {
           if (node.value !== undefined) throw bad(vp, `${op} takes no value.`);
           return { field: node.field, op };
@@ -148,10 +173,11 @@ const isScalar = (v: unknown) => typeof v === 'string' || typeof v === 'boolean'
 const ident = (name: string) => sql.raw(`"${name}"`);
 const tbl = (name: string) => ident(OBJECTS[name]!.table);
 const noField = (path: string, name: string) =>
-  invalid(`There is no contact field "${name}" you can filter on${path ? ` (at ${path})` : ''}.`, 'Call describe_object for Contact or Account.', { path: path ? `${path}.field` : 'field' });
+  invalid(`There is no contact field "${name}" you can filter on${path ? ` (at ${path})` : ''}.`, 'Call describe_object for Contact, Account or Deal.', { path: path ? `${path}.field` : 'field' });
+const prefixOf = (o: ObjectDef) => (o.name === 'Account' ? 'Account.' : o.name === 'Deal' ? 'Deal.' : '');
 
 /** Custom definitions by object, when the caller loaded them; null means infer each value's type from the value. */
-type Defs = { Contact: CustomFieldDef[]; Account: CustomFieldDef[] } | null;
+type Defs = { Contact: CustomFieldDef[]; Account: CustomFieldDef[]; Deal: CustomFieldDef[] } | null;
 
 /** `Custom.<ApiName>` as a typed expression; the ApiName is bound, never part of the SQL text. */
 function customExpr(kind: string, apiName: string): SQL {
@@ -166,6 +192,7 @@ function customExpr(kind: string, apiName: string): SQL {
 }
 
 function inferKind(rule: SegmentRule): string {
+  if (rule.op === 'withinLast' || rule.op === 'olderThan') return 'Date';
   const v = Array.isArray(rule.value) ? rule.value[0] : rule.value;
   return typeof v === 'number' ? 'Integer' : typeof v === 'boolean' ? 'Boolean' : 'Text';
 }
@@ -177,9 +204,9 @@ function fieldCond(ctx: Ctx, o: ObjectDef, name: string, rule: SegmentRule, defs
   let label: string;
   if (name.startsWith('Custom.')) {
     const api = name.slice('Custom.'.length);
-    if (!o.customFields || !canSee(ctx, o.fields.Custom!)) throw noField(path, `${o.name === 'Account' ? 'Account.' : ''}${name}`);
+    if (!o.customFields || !canSee(ctx, o.fields.Custom!)) throw noField(path, `${prefixOf(o)}${name}`);
     const d = defs ? defs.find((x) => x.apiName === api) : undefined;
-    if (defs && !d) throw noField(path, `${o.name === 'Account' ? 'Account.' : ''}${name}`);
+    if (defs && !d) throw noField(path, `${prefixOf(o)}${name}`);
     const kind = d ? d.kind : inferKind(rule);
     c = customExpr(kind, api);
     fd = { kind: kind as FieldDef['kind'], values: d?.kind === 'Picklist' ? d.options ?? [] : undefined };
@@ -187,7 +214,7 @@ function fieldCond(ctx: Ctx, o: ObjectDef, name: string, rule: SegmentRule, defs
   } else {
     const f = Object.hasOwn(o.fields, name) ? o.fields[name] : undefined;
     // A hidden field is answered exactly like a missing one, so a rule cannot probe hidden values.
-    if (!f || !canSee(ctx, f) || f.kind === 'Json' || f.kind === 'IdList') throw noField(path, `${o.name === 'Account' ? 'Account.' : ''}${name}`);
+    if (!f || !canSee(ctx, f) || f.kind === 'Json' || f.kind === 'IdList') throw noField(path, `${prefixOf(o)}${name}`);
     c = ident(col(name));
     fd = f;
     label = `${o.name}.${name}`;
@@ -202,6 +229,18 @@ function fieldCond(ctx: Ctx, o: ObjectDef, name: string, rule: SegmentRule, defs
     }
   };
   switch (rule.op) {
+    case 'withinLast': case 'olderThan': {
+      if (fd.kind !== 'Date' && fd.kind !== 'DateTime') {
+        throw invalid(`"${prefixOf(o)}${name}" is not a date field, so ${rule.op} does not apply${path ? ` (at ${path})` : ''}.`, 'Use withinLast or olderThan on date fields only.', { path: `${path ? `${path}.` : ''}field` });
+      }
+      const days = (rule.value as { days: number }).days;
+      const since = new Date(ctx.now.getTime() - days * 86_400_000).toISOString();
+      const now = ctx.now.toISOString();
+      if (fd.kind === 'Date') {
+        return rule.op === 'olderThan' ? sql`${c} < ${since.slice(0, 10)}::date` : sql`${c} >= ${since.slice(0, 10)}::date and ${c} <= ${now.slice(0, 10)}::date`;
+      }
+      return rule.op === 'olderThan' ? sql`${c} < ${since}::timestamptz` : sql`${c} >= ${since}::timestamptz and ${c} <= ${now}::timestamptz`;
+    }
     case 'isNull': return sql`${c} is null`;
     case 'notNull': return sql`${c} is not null`;
     case 'eq': return rule.value == null ? sql`${c} is null` : sql`${c} = ${one(rule.value)}`;
@@ -223,9 +262,11 @@ function engagementCond(ctx: Ctx, e: NonNullable<SegmentRule['engagement']>): SQ
     return sql`"id" in (select s."contact_id" from ${tbl('Send')} s where s."sent_at" >= ${since}::timestamptz and s."sent_at" <= ${ctx.now.toISOString()}::timestamptz${email})`;
   }
   const types = e.kind === 'none' ? ['Opened', 'Clicked'] : [e.kind === 'opened' ? 'Opened' : 'Clicked'];
-  const human = sql`select s."contact_id" from ${tbl('MessageEvent')} m join ${tbl('Send')} s on s."id" = m."send_id"
+  // An event's ContactId is its Send's, copied at insert (events.ts); neither changes afterwards, so the Send is read only to filter by email.
+  const bySend = e.emailId ? sql` and m."send_id" in (select s."id" from ${tbl('Send')} s where s."email_id" = ${e.emailId})` : sql``;
+  const human = sql`select m."contact_id" from ${tbl('MessageEvent')} m
     where m."type" in (${sql.join(types.map((t) => sql`${t}`), sql`, `)}) and not coalesce(m."is_bot", false) and not coalesce(m."is_machine_open", false)
-    and m."occurred_at" >= ${since}::timestamptz and m."occurred_at" <= ${ctx.now.toISOString()}::timestamptz and s."contact_id" is not null${email}`;
+    and m."occurred_at" >= ${since}::timestamptz and m."occurred_at" <= ${ctx.now.toISOString()}::timestamptz and m."contact_id" is not null${bySend}`;
   return e.kind === 'none' ? sql`"id" not in (${human})` : sql`"id" in (${human})`;
 }
 
@@ -244,7 +285,6 @@ function webCond(ctx: Ctx, r: NonNullable<SegmentRule['web']>, path: string): SQ
   const m = r.match;
   const since = new Date(ctx.now.getTime() - r.days * 86_400_000).toISOString();
   const conds = [
-    sql`(e."contact_id" = "contact"."id" or e."visitor_id" in (select v."visitor_id" from ${tbl('Visitor')} v where v."contact_id" = "contact"."id"))`,
     sql`not coalesce(e."is_bot", false)`,
     sql`e."type" = ${m.type}`,
     sql`e."occurred_at" >= ${since}::timestamptz`,
@@ -255,7 +295,15 @@ function webCond(ctx: Ctx, r: NonNullable<SegmentRule['web']>, path: string): SQ
   if (m.formId) conds.push(sql`e."properties" ->> 'formId' = ${m.formId}`);
   if (m.linkId) conds.push(sql`e."properties" ->> 'linkId' = ${m.linkId}`);
   if (m.emailId) conds.push(sql`e."properties" ->> 'emailId' = ${m.emailId}`);
-  return sql`(select count(*) from ${tbl('WebEvent')} e where ${sql.join(conds, sql` and `)}) >= ${r.minCount}::int`;
+  // One pass over the matching events: each (contact, event) pair once, whether found by ContactId, a visitor or both.
+  // The subquery yields no nulls, so `not` over the rule is exact.
+  const where = sql.join(conds, sql` and `);
+  return sql`"id" in (select h."cid" from (
+      select e."contact_id" as "cid", e."id" as "eid" from ${tbl('WebEvent')} e where e."contact_id" is not null and ${where}
+      union
+      select v."contact_id", e."id" from ${tbl('WebEvent')} e join ${tbl('Visitor')} v on v."visitor_id" = e."visitor_id"
+        where v."contact_id" is not null and ${where}
+    ) h group by h."cid" having count(*) >= ${r.minCount}::int)`;
 }
 
 /**
@@ -281,12 +329,55 @@ function scoreCond(ctx: Ctx, r: NonNullable<SegmentRule['score']>, path: string)
   return r.op === 'gte' ? sql`${n} >= ${r.value}::int` : sql`${n} < ${r.value}::int`;
 }
 
+function refuseUnlessReadable(ctx: Ctx, object: string, what: string, path: string, key: string, perm: string) {
+  if (!canRead(ctx, OBJECTS[object]!)) {
+    throw invalid(`You cannot filter on ${what}${path ? ` (at ${path})` : ''}.`, `This rule needs permission to view ${perm}.`, { path: join(path, key) });
+  }
+}
+
+/**
+ * Opted out of all marketing (typeId blank) or of one type (an all-marketing opt-out counts for every type). Follows the consent
+ * ruling in consent.ts: an OptOut holds until a later Resubscribe, or a later OptIn that may clear it (all scope: only Source Manual;
+ * a type: any source except Import, Agent, Default, Form and LeadGen). Events are matched by the contact's address, as the gate does.
+ */
+function optedOutCond(ctx: Ctx, typeId: string, path: string): SQL {
+  refuseUnlessReadable(ctx, 'ConsentEvent', 'subscription state', path, 'subscription', 'consent records');
+  const scope = (t: string) => {
+    const clears = t === ''
+      ? sql`(c."action" = 'Resubscribe' or (c."action" = 'OptIn' and c."source" = 'Manual'))`
+      : sql`(c."action" = 'Resubscribe' or (c."action" = 'OptIn' and c."source" not in (${sql.join(NON_PERSON_OPT_IN.map((x) => sql`${x}`), sql`, `)})))`;
+    return sql`exists (select 1 from ${tbl('ConsentEvent')} o where lower(o."email_address") = lower("contact"."email") and coalesce(o."subscription_type_id", '') = ${t}
+      and o."action" = 'OptOut' and not exists (select 1 from ${tbl('ConsentEvent')} c where lower(c."email_address") = lower("contact"."email")
+        and coalesce(c."subscription_type_id", '') = ${t} and ${clears}
+        and (c."occurred_at", c."created_date", c."id") > (o."occurred_at", o."created_date", o."id")))`;
+  };
+  return typeId ? sql`(${scope('')} or ${scope(typeId)})` : scope('');
+}
+
+/** Contacts of the deals that match `cond` (on the deal table), through the primary contact and the deal contacts. */
+function dealCond(ctx: Ctx, cond: SQL): SQL {
+  const deal = OBJECTS.Deal!;
+  const scope = sql.join([sql`not "is_deleted"`, ...rowScope(ctx, deal), cond], sql` and `);
+  return sql`coalesce(("id" in (select "primary_contact_id" from ${tbl('Deal')} where "primary_contact_id" is not null and ${scope})
+    or "id" in (select dc."contact_id" from ${tbl('DealContact')} dc where dc."deal_id" in (select "id" from ${tbl('Deal')} where ${scope}))), false)`;
+}
+
 function compileNode(ctx: Ctx, r: SegmentRule, defs: Defs, path: string): SQL {
   if (r.all) return sql`(${sql.join(r.all.map((c, i) => compileNode(ctx, c, defs, `${join(path, 'all')}[${i}]`)), sql` and `)})`;
   if (r.any) return sql`(${sql.join(r.any.map((c, i) => compileNode(ctx, c, defs, `${join(path, 'any')}[${i}]`)), sql` or `)})`;
   if (r.not) return sql`(not ${compileNode(ctx, r.not, defs, join(path, 'not'))})`;
   if (r.inList) {
     return sql`("id" in (select lm."contact_id" from ${tbl('ListMember')} lm where lm."list_id" = ${r.inList} and lm."removed_at" is null))`;
+  }
+  if (r.inSegment) return sql`("id" in (select sm."contact_id" from ${tbl('SegmentMember')} sm where sm."segment_id" = ${r.inSegment} and sm."exited_at" is null))`;
+  if (r.subscription) return sql`coalesce((${optedOutCond(ctx, r.subscription.typeId ?? '', path)}), false)`;
+  if (r.inJourney) {
+    refuseUnlessReadable(ctx, 'AutomationRun', 'journeys', path, 'inJourney', 'automations');
+    return sql`("id" in (select ar."contact_id" from ${tbl('AutomationRun')} ar where ar."automation_id" = ${r.inJourney} and ar."status" in ('Active', 'Waiting') and ar."contact_id" is not null))`;
+  }
+  if (r.inSequence) {
+    refuseUnlessReadable(ctx, 'Enrollment', 'sequences', path, 'inSequence', 'marketing data');
+    return sql`("id" in (select en."contact_id" from ${tbl('Enrollment')} en where en."sequence_id" = ${r.inSequence} and en."status" in ('Active', 'Paused') and en."exited_at" is null))`;
   }
   if (r.engagement) return sql`(${engagementCond(ctx, r.engagement)})`;
   if (r.web) return sql`coalesce((${webCond(ctx, r.web, path)}), false)`;
@@ -299,6 +390,11 @@ function compileNode(ctx: Ctx, r: SegmentRule, defs: Defs, path: string): SQL {
     const scope = [sql`not "is_deleted"`, ...rowScope(ctx, acc)];
     // Null-safe so that `not` over an account rule also matches contacts without a matching account.
     return sql`coalesce("account_id" in (select "id" from ${tbl('Account')} where ${sql.join([...scope, cond], sql` and `)}), false)`;
+  }
+  if (name.startsWith('Deal.')) {
+    const deal = OBJECTS.Deal!;
+    if (!canRead(ctx, deal)) throw noField(path, name);
+    return dealCond(ctx, fieldCond(ctx, deal, name.slice('Deal.'.length), r, defs?.Deal ?? null, path));
   }
   return sql`coalesce((${fieldCond(ctx, OBJECTS.Contact!, name, r, defs?.Contact ?? null, path)}), false)`;
 }
@@ -322,8 +418,8 @@ export function compileSegment(ctx: Ctx, rules: SegmentRule): SQL {
 
 /** compileSegment, typed by the active custom field definitions: an unknown `Custom.<ApiName>` is refused. */
 export async function compileSegmentChecked(ctx: Ctx, rules: SegmentRule): Promise<SQL> {
-  const [contact, account] = await Promise.all([customFieldsFor(ctx, 'Contact'), customFieldsFor(ctx, 'Account')]);
-  return compile(ctx, rules, { Contact: contact, Account: account });
+  const [contact, account, deal] = await Promise.all([customFieldsFor(ctx, 'Contact'), customFieldsFor(ctx, 'Account'), customFieldsFor(ctx, 'Deal')]);
+  return compile(ctx, rules, { Contact: contact, Account: account, Deal: deal });
 }
 
 // ── Services ───────────────────────────────────────────────────────────────────────────────────────
@@ -393,8 +489,12 @@ export async function refreshDueSegments(ctx: Ctx, now: Date = ctx.now): Promise
   return done;
 }
 
-/** Live contact ids (distinct, sorted) of a segment's or a list's live members, minus live members of the exclude lists. */
-export async function audienceContactIds(ctx: Ctx, input: { segmentId?: string; listId?: string; excludeListIds?: string[] }): Promise<string[]> {
+/**
+ * Live contact ids (distinct, sorted) of a segment's or a list's live members, minus live members of the exclude lists,
+ * then minus current live members (not exited) of the exclude segments (Phase 7, #41). A missing exclude list or segment
+ * is NOT_FOUND.
+ */
+export async function audienceContactIds(ctx: Ctx, input: { segmentId?: string; listId?: string; excludeListIds?: string[]; excludeSegmentIds?: string[] }): Promise<string[]> {
   need(ctx, 'marketing.view', 'view audiences');
   if (!!input.segmentId === !!input.listId) throw invalid('Give exactly one of a segment or a list.', 'Pass segmentId or listId.');
   const source = input.segmentId
@@ -402,11 +502,16 @@ export async function audienceContactIds(ctx: Ctx, input: { segmentId?: string; 
     : sql`select "contact_id" from ${tbl('ListMember')} where "list_id" = ${(await get(ctx, 'List', input.listId!)).Id} and "removed_at" is null`;
   const exclude = [...new Set(input.excludeListIds ?? [])];
   for (const id of exclude) await get(ctx, 'List', id);
+  const excludeSegs = [...new Set(input.excludeSegmentIds ?? [])];
+  for (const id of excludeSegs) await get(ctx, 'Segment', id);
   const minus = exclude.length
     ? sql` and c."id" not in (select "contact_id" from ${tbl('ListMember')} where "removed_at" is null and "list_id" in (${sql.join(exclude.map((x) => sql`${x}`), sql`, `)}))`
     : sql``;
+  const minusSegs = excludeSegs.length
+    ? sql` and c."id" not in (select "contact_id" from ${tbl('SegmentMember')} where "exited_at" is null and "segment_id" in (${sql.join(excludeSegs.map((x) => sql`${x}`), sql`, `)}))`
+    : sql``;
   const found = await rows<{ id: string }>(ctx.db, sql`select distinct c."id" from ${tbl('Contact')} c
-    where not c."is_deleted" and c."id" in (${source})${minus} order by c."id"`);
+    where not c."is_deleted" and c."id" in (${source})${minus}${minusSegs} order by c."id"`);
   return found.map((r) => r.id);
 }
 
@@ -424,9 +529,37 @@ export async function segmentsWatchedByAutomations(ctx: Ctx): Promise<Set<string
 
 // ── Registration ───────────────────────────────────────────────────────────────────────────────────
 
+/** Every segment Id a rule tree names with inSegment. */
+function namedSegments(r: SegmentRule, out: Set<string> = new Set()): Set<string> {
+  if (r.inSegment) out.add(r.inSegment);
+  for (const c of [...(r.all ?? []), ...(r.any ?? []), ...(r.not ? [r.not] : [])]) namedSegments(c, out);
+  return out;
+}
+
+/**
+ * Refuses a rule tree that names a missing segment, or one that reaches `selfId` through any chain of inSegment rules.
+ * Stored rules that no longer validate are skipped (they cannot reach anything).
+ */
+async function assertNoSegmentCycle(ctx: Ctx, rules: SegmentRule, selfId: string | null): Promise<void> {
+  const direct = namedSegments(rules);
+  if (!direct.size) return;
+  const seen = new Set<string>();
+  const queue = [...direct];
+  while (queue.length) {
+    const id = queue.pop()!;
+    if (id === selfId) throw invalid('A segment cannot include itself, directly or through other segments.', 'Remove the "member of segment" rule that leads back here.', { path: 'inSegment' });
+    if (seen.has(id)) continue;
+    seen.add(id);
+    const [seg] = await rows<{ rules: unknown }>(ctx.db, sql`select "rules" from ${tbl('Segment')} where "id" = ${id} and not "is_deleted"`);
+    if (!seg) throw invalid(`The segment ${id} does not exist.`, 'Pick a segment that exists.', { path: 'inSegment' });
+    try { queue.push(...namedSegments(validateRules(seg.rules))); } catch { /* an invalid stored tree names nothing */ }
+  }
+}
+
 registerHooks('Segment', {
-  async beforeSave(ctx, next: Row) {
+  async beforeSave(ctx, next: Row, prev: Row | null) {
     next.Rules = validateRules(next.Rules);
+    await assertNoSegmentCycle(ctx, next.Rules as SegmentRule, ((prev?.Id ?? next.Id) as string | undefined) ?? null);
     // Fields the saver cannot see, and unknown custom fields, are refused when the segment is saved, not first at send time.
     await compileSegmentChecked(ctx, next.Rules as SegmentRule);
   },

@@ -19,7 +19,7 @@ import { MARKETING_TOOLS } from '../src/mcp/marketing-tools';
 import { TOOLS, runTool } from '../src/mcp/tools';
 import type { Ctx } from '../src/platform/context';
 import { create, get, update } from '../src/platform/records';
-import { world, type World } from './helpers';
+import { seedLegacyMarketingSequence, world, type World } from './helpers';
 
 const NOW = new Date('2026-11-12T15:00:00Z'); // Thursday 09:00 in Chicago
 const SYS = { system: true } as const;
@@ -33,11 +33,11 @@ const SEND_SCOPE = 'openid https://www.googleapis.com/auth/userinfo.email https:
   + 'https://www.googleapis.com/auth/calendar.readonly https://www.googleapis.com/auth/gmail.send';
 
 const EXPECTED: Record<string, string[]> = {
-  read: ['describe_marketing', 'list_emails', 'get_email', 'preview_email', 'check_email', 'list_segments', 'preview_segment', 'broadcast_report', 'sequence_report',
+  read: ['describe_marketing', 'list_emails', 'get_email', 'preview_email', 'list_segments', 'preview_segment', 'broadcast_report', 'sequence_report',
     'recipient_outcome', 'sender_health', 'campaign_calendar'],
-  write: ['create_email', 'update_email_blocks', 'draft_email_with_ai', 'save_email_version', 'create_segment', 'update_segment', 'snapshot_segment', 'create_list',
+  write: ['check_email', 'create_email', 'update_email_blocks', 'draft_email_with_ai', 'save_email_version', 'create_segment', 'update_segment', 'snapshot_segment', 'create_list',
     'add_to_list', 'create_campaign', 'create_sequence', 'save_sequence_step', 'create_broadcast', 'update_broadcast', 'pause_broadcast', 'cancel_broadcast',
-    'pause_sequence', 'record_opt_out', 'suppress_address', 'send_test_email', 'enroll_in_sequence'],
+    'pause_sequence', 'set_sequence_exit_rules', 'record_opt_out', 'suppress_address', 'send_test_email', 'enroll_in_sequence'],
   human: ['schedule_broadcast', 'activate_sequence', 'resume_broadcast', 'exempt_from_frequency_cap', 'lift_suppression', 'record_opt_in', 'import_list_csv'],
 };
 
@@ -100,13 +100,21 @@ async function draftBroadcast(): Promise<string> {
   return (await createBroadcast(ctx, { name: `Tool broadcast ${n}`, emailId, listId: await list([(await contact()).id]) })).Id as string;
 }
 const status = async (table: string, id: string) => (await rows<{ status: string }>(w.handle.db, sql`select "status" from ${sql.raw(`"${table}"`)} where "id" = ${id}`))[0]!.status;
-async function marketingSequence(): Promise<string> {
+/** #42 (Q1): a Draft marketing sequence from before Phase 7 (new ones are refused), seeded as the database holds it. */
+async function marketingSequence(status: 'Draft' | 'Active' = 'Draft'): Promise<string> {
   n += 1;
   const { emailId } = await readyEmail();
-  const s = await createSequence(ctx, { name: `Tool nurture ${n}`, kind: 'Marketing', subscriptionTypeId: ids.news });
-  await saveStep(ctx, s.Id as string, { stepNumber: 1, type: 'AutoEmail', delayMinutes: 0, emailId });
+  return (await seedLegacyMarketingSequence(ctx, { name: `Tool nurture ${n}`, subscriptionTypeId: ids.news, status,
+    steps: [{ stepNumber: 1, type: 'AutoEmail', delayMinutes: 0, emailId }] })).sequenceId;
+}
+/** A Draft sales sequence with one complete step. */
+async function draftSalesSequence(): Promise<string> {
+  n += 1;
+  const s = await createSequence(ctx, { name: `Tool draft outbound ${n}`, kind: 'Sales' });
+  await saveStep(ctx, s.Id as string, { stepNumber: 1, type: 'AutoEmail', delayMinutes: 0, body: 'Hi {{ contact.FirstName }}', subject: 'Quick question' });
   return s.Id as string;
 }
+const retiredCode = (p: Promise<unknown>) => p.then(() => 'OK', (e: { code?: string; details?: { code?: string } }) => e.details?.code ?? e.code ?? String(e));
 async function salesSequence(): Promise<string> {
   n += 1;
   const s = await createSequence(ctx, { name: `Tool outbound ${n}`, kind: 'Sales' });
@@ -197,9 +205,14 @@ describe('human tools wait for a confirm, change nothing, then run with the toke
   });
 
   it('activate_sequence', async () => {
-    const id = await marketingSequence();
+    // Still a human step, now shown on a sales sequence (#42).
+    const id = await draftSalesSequence();
     await confirmed('activate_sequence', { sequenceId: id }, () => get(ctx, 'Sequence', id));
     expect(await status('sequence', id)).toBe('Active');
+    // A legacy marketing sequence with nobody in it is refused before any summary (the prepare dry-runs the change) and stays Draft.
+    const legacy = await marketingSequence();
+    expect(await retiredCode(run('activate_sequence', { sequenceId: legacy }))).toBe('MARKETING_SEQUENCES_RETIRED');
+    expect(await status('sequence', legacy)).toBe('Draft');
   });
 
   it('resume_broadcast', async () => {
@@ -241,14 +254,15 @@ describe('human tools wait for a confirm, change nothing, then run with the toke
   });
 
   it('enroll_in_sequence on a Marketing sequence always waits, whatever the threshold', async () => {
+    // #42 (Q1): a marketing sequence takes nobody new, so the agent's request is refused before any summary, and nothing changes.
+    // The equivalent rule that still applies (a sales enrolment above AgentSendThreshold waits for a person) is pinned in the
+    // "enroll_in_sequence on a sales sequence" test below.
     await update(ctx, 'MarketingSettings', ids.settings!, { AgentSendThreshold: 50 }, SYS);
-    const seq = await marketingSequence();
-    await run('activate_sequence', { sequenceId: seq }).then((p) => run('activate_sequence', { sequenceId: seq, confirmation_token: p.confirmation_token }));
+    const seq = await marketingSequence('Active');
     const c = await contact();
     const enrolments = () => count('enrollment', sql`"sequence_id" = ${seq}`);
-    const done = await confirmed('enroll_in_sequence', { sequenceId: seq, contactIds: [c.id] }, enrolments);
-    expect(await enrolments()).toBe(1);
-    expect(done.result.enrolled).toBe(1);
+    expect(await retiredCode(run('enroll_in_sequence', { sequenceId: seq, contactIds: [c.id] }))).toBe('MARKETING_SEQUENCES_RETIRED');
+    expect(await enrolments()).toBe(0);
     await update(ctx, 'MarketingSettings', ids.settings!, { AgentSendThreshold: 0 }, SYS);
   });
 
@@ -420,7 +434,7 @@ describe('read tools', () => {
     expect(await run('campaign_calendar', { from: '2026-11-01', to: '2026-11-30' })).toBeInstanceOf(Array);
     const id = await draftBroadcast();
     expect((await run('broadcast_report', { broadcastId: id })).totals).toBeDefined();
-    const seq = await marketingSequence();
+    const seq = await salesSequence(); // #42: any sequence kind; new ones are sales
     expect((await run('sequence_report', { sequenceId: seq })).steps).toBeInstanceOf(Array);
   });
 });

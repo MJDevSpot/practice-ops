@@ -3,7 +3,9 @@
 import { revalidatePath } from 'next/cache';
 import { screenCtx } from '@/auth/session';
 import { OpsError, type Ctx } from '@/services';
-import { listVersionsFor, previewFor, restoreFor, saveDraft, saveVersionFor } from '../handlers';
+import {
+  draftWithAiFor, listVersionsFor, previewDraftFor, previewFor, restoreFor, saveAsTemplateFor, saveDraft, saveSelectionAsSectionFor, saveSenderFor, saveVersionFor, sendTestFor,
+} from '../handlers';
 
 export type Result<T = unknown> = { ok: true; data: T } | { ok: false; error: { code: string; message: string; hint?: string; issues?: string[] } };
 
@@ -46,4 +48,34 @@ export async function restoreVersionAction(emailId: string, versionNumber: numbe
 /** Previews the saved version as a contact in one of four modes. Never sends. */
 export async function previewAction(input: { emailId: string; contactId: string; mode: 'desktop' | 'mobile' | 'dark' | 'text' }) {
   return run((c) => previewFor(c, input));
+}
+
+/** Previews the autosaved draft as a contact (live preview while editing). Never sends and saves no version. */
+export async function previewDraftAction(input: { emailId: string; contactId: string; mode: 'desktop' | 'mobile' | 'dark' | 'text' }) {
+  return run((c) => previewDraftFor(c, input));
+}
+
+/** Copies this email into a template and returns the template's id. */
+export async function saveAsTemplateAction(emailId: string, name: string) {
+  return run((c) => saveAsTemplateFor(c, emailId, name));
+}
+
+/** Saves the selected blocks, `{ root, blocks }`, as a reusable section. */
+export async function saveSelectionAsSectionAction(input: { name: string; blocks: unknown; category?: string }) {
+  return run((c) => saveSelectionAsSectionFor(c, input), true);
+}
+
+/** Sends the saved version as a test to me, to the seed list, or to listed addresses, through the send gate. */
+export async function sendTestAction(input: { emailId: string; to: 'me' | 'seed' | string[]; asContactId?: string }) {
+  return run((c) => sendTestFor(c, input));
+}
+
+/** Asks the AI for a draft. Returns the blocks and subject for the editor to apply; saves nothing. */
+export async function draftWithAiAction(input: { emailId: string; brief: string; mode: 'draft' | 'rewrite' | 'shorten' }) {
+  return run((c) => draftWithAiFor(c, { emailId: input.emailId, brief: input.brief, mode: input.mode }));
+}
+
+/** Saves from name, reply-to, subscription type and allow repeat. */
+export async function saveSenderAction(emailId: string, input: { fromName?: string | null; replyTo?: string | null; subscriptionTypeId?: string | null; allowRepeat?: boolean }) {
+  return run((c) => saveSenderFor(c, emailId, input));
 }

@@ -104,13 +104,13 @@ function build(deps?: { fetch?: typeof fetch; env?: Record<string, string | unde
   /** Throws for the statuses every call treats alike: 401 revoked, 429 rate limited, 5xx unavailable. */
   async function common(res: Response, t?: Tokens): Promise<void> {
     if (res.status === 401) {
-      throw new OpsError('TOKEN_REVOKED', 'LinkedIn refused the stored sign-in.', 'Reconnect the LinkedIn ad account.', { status: 401, body: await bodyOf(res, t) });
+      throw new OpsError('TOKEN_REVOKED', 'LinkedIn refused the stored sign-in.', 'Reconnect the LinkedIn ad account.', { status: 401, untrustedPlatformText: await bodyOf(res, t) });
     }
     if (res.status === 429) {
-      throw new OpsError('RATE_LIMITED', 'LinkedIn is rate limiting requests.', 'It will be retried later.', { status: 429, body: await bodyOf(res, t) });
+      throw new OpsError('RATE_LIMITED', 'LinkedIn is rate limiting requests.', 'It will be retried later.', { status: 429, untrustedPlatformText: await bodyOf(res, t) });
     }
     if (res.status >= 500) {
-      throw new OpsError('UNAVAILABLE', `LinkedIn had a server error (${res.status}).`, 'It will be retried later.', { status: res.status, body: await bodyOf(res, t) });
+      throw new OpsError('UNAVAILABLE', `LinkedIn had a server error (${res.status}).`, 'It will be retried later.', { status: res.status, untrustedPlatformText: await bodyOf(res, t) });
     }
   }
 
@@ -131,7 +131,7 @@ function build(deps?: { fetch?: typeof fetch; env?: Record<string, string | unde
     await common(res, t);
     if (!res.ok) {
       throw new OpsError('UNAVAILABLE', `LinkedIn refused the request (${res.status}).`, 'Check the account\'s access in Campaign Manager, then try again.',
-        { status: res.status, body: await bodyOf(res, t) });
+        { status: res.status, untrustedPlatformText: await bodyOf(res, t) });
     }
     return res.json().catch(() => ({}));
   }
@@ -154,11 +154,11 @@ function build(deps?: { fetch?: typeof fetch; env?: Record<string, string | unde
       method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams(body).toString(),
     });
     if (refreshing && (res.status === 400 || res.status === 401)) {
-      throw new OpsError('TOKEN_REVOKED', 'LinkedIn refused the stored sign-in.', 'Reconnect the LinkedIn ad account.', { status: res.status, body: await bodyOf(res) });
+      throw new OpsError('TOKEN_REVOKED', 'LinkedIn refused the stored sign-in.', 'Reconnect the LinkedIn ad account.', { status: res.status, untrustedPlatformText: await bodyOf(res) });
     }
     await common(res);
     if (!res.ok) {
-      throw new OpsError('VALIDATION', 'LinkedIn did not accept the sign-in.', 'Start the LinkedIn connection again.', { status: res.status, body: await bodyOf(res) });
+      throw new OpsError('VALIDATION', 'LinkedIn did not accept the sign-in.', 'Start the LinkedIn connection again.', { status: res.status, untrustedPlatformText: await bodyOf(res) });
     }
     const j: Json = await res.json().catch(() => ({}));
     if (typeof j.access_token !== 'string' || !j.access_token) {

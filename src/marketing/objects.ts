@@ -24,7 +24,7 @@ export const BLOCK_REASONS = [
 ] as const;
 /** Why the send gate postponed a message; it stays Queued with a new ScheduledFor. */
 export const DEFER_REASONS = ['quiet_hours', 'send_window', 'mailbox_cap', 'domain_daily_limit', 'throttle', ...TEXT_DEFER_REASONS] as const;
-export const SUPPRESSION_REASONS = ['HardBounce', 'RepeatedSoftBounce', 'Complaint', 'Manual', 'Invalid'] as const;
+export const SUPPRESSION_REASONS = ['HardBounce', 'RepeatedSoftBounce', 'Complaint', 'Manual', 'Invalid', 'Erased'] as const;
 export const SEQUENCE_KINDS = ['Marketing', 'Sales'] as const;
 export const EXIT_REASONS = ['Replied', 'CompanyReplied', 'Booked', 'DealCreated', 'Unsubscribed', 'Bounced', 'Goal', 'Manual', 'Completed'] as const;
 export const EVENT_TYPES = ['Delivered', 'Bounced', 'Complained', 'Rejected', 'Delayed', 'Opened', 'Clicked', 'Unsubscribed', 'Replied', 'Undelivered'] as const;
@@ -35,9 +35,11 @@ export const CONSENT_SOURCES = ['Import', 'Manual', 'PreferenceCentre', 'OneClic
  * `links` holds the generated unsubscribe, preferences and view URLs.
  */
 export const MERGE_FIELDS = {
-  contact: ['FirstName', 'LastName', 'Name', 'Email', 'Title', 'TimeZone'],
-  account: ['Name', 'Domain'],
-  deal: ['Name', 'CloseDate', 'NextStep'],
+  // Phase 7 (#36): OwnerName and OwnerEmail are the record owner's (a User), not columns; custom fields are added per
+  // object as `Custom.<ApiName>` (never Phone or Email kinds). No phone number and no other person's address is listed.
+  contact: ['FirstName', 'LastName', 'Name', 'Email', 'Title', 'Department', 'LifecycleStage', 'TimeZone', 'OwnerName', 'OwnerEmail'],
+  account: ['Name', 'Domain', 'Website', 'Industry', 'Type', 'BillingCity', 'BillingState', 'BillingCountry', 'OwnerName', 'OwnerEmail'],
+  deal: ['Name', 'CloseDate', 'NextStep', 'OwnerName', 'OwnerEmail'],
   sender: ['Name', 'FirstName', 'LastName', 'Email', 'Title'],
   links: ['unsubscribe', 'preferences', 'confirm'],
 } as const;
@@ -65,6 +67,7 @@ export const MKT_OBJECTS: ObjectDef[] = [
       SeedList: f.json({ help: 'Extra addresses allowed for test sends (Practice Ops users are always allowed).' }),
       AgentSendThreshold: f.int({ default: 0, help: 'An agent enrolling more contacts than this waits for a person to confirm.' }),
       AiModel: f.text({ default: DEFAULT_AI_MODEL }),
+      MergeDefaults: f.json({ help: 'Default fallback per token path, plain text, at most 100 characters each (Phase 7).' }),
       PauseComplaintPermille: f.int({ default: 1, help: 'Pause a broadcast when complaints pass this many per thousand sent.' }),
       PauseHardBouncePercent: f.int({ default: 2, help: 'Pause a broadcast when hard bounces pass this percent of sent.' }),
       PauseMinSample: f.int({ default: 500, help: 'Sends needed before the pause thresholds apply.' }),
@@ -80,6 +83,10 @@ export const MKT_OBJECTS: ObjectDef[] = [
       FromLocalPart: f.text({ default: 'hello' }), FromName: f.text({ default: 'Example Co' }), ReplyTo: f.email(),
       WarmupStartedOn: f.date(), WarmupPlan: f.json({ help: 'Daily limits by warm-up day; empty uses the default plan.' }),
       IsDefault: f.bool({ default: false }),
+      // Phase 8 (#39): allowed senders and the DMARC path.
+      AllowedSenders: f.json({ help: '[{ localPart, name? }] addresses an email may send from; empty means only FromLocalPart.' }),
+      DmarcStage: f.pick(['None', 'Quarantine', 'Reject'], { default: 'None', help: 'The DMARC policy the owner has published, by their say.' }),
+      CleanSince: f.date({ help: 'Set by the daily check: no DMARC-relevant failure since this day.' }),
     },
   }),
   defineObject({
@@ -119,6 +126,10 @@ export const MKT_OBJECTS: ObjectDef[] = [
       CurrentVersionId: f.ref('EmailVersion', { ...c, label: 'Current version' }),
       Status: f.pick(['Draft', 'Ready', 'Archived'], { ...c, default: 'Draft' }),
       AllowRepeat: f.bool({ default: false, help: 'Allow sending this email to a contact who already received it.' }),
+      // Phase 8 (#39): sender per email.
+      SendingDomainId: f.ref('SendingDomain', { label: 'Sending domain', help: 'Blank: the default sending domain.' }),
+      FromLocalPart: f.text({ help: 'An allowed sender on the domain; blank: the domain\'s FromLocalPart.' }),
+      SendAsOwner: f.bool({ default: false, help: 'Send from the contact owner\'s allowed sender address when they have one.' }),
     },
   }),
   defineObject({
@@ -141,6 +152,7 @@ export const MKT_OBJECTS: ObjectDef[] = [
     read: 'marketing.view', write: 'marketing.edit', uniques: [['Name']],
     fields: {
       Kind: f.pick(['Static', 'Snapshot'], { ...req, immutable: true, default: 'Static' }),
+      Purpose: f.pick(['Marketing', 'Call list'], { default: 'Marketing', help: 'A call list is worked by phone from the contact pages; a marketing list is an audience for sends.' }),
       SourceSegmentId: f.ref('Segment', { immutable: true }), Description: f.long(), MemberCount: f.int(c),
     },
   }),
@@ -167,7 +179,9 @@ export const MKT_OBJECTS: ObjectDef[] = [
     fields: {
       EmailId: f.ref('Email', { help: 'Required for email broadcasts (database check).' }), EmailVersionId: f.ref('EmailVersion', c),
       Medium: f.pick(['Email', 'Text'], { immutable: true, default: 'Email' }), TextTemplateId: f.ref('TextTemplate', { label: 'Text template' }), CampaignId: f.ref('Campaign'),
-      SegmentId: f.ref('Segment'), ListId: f.ref('List'), ExcludeListIds: f.json(),
+      SegmentId: f.ref('Segment'), ListId: f.ref('List'), ExcludeListIds: f.json(), ExcludeSegmentIds: f.json({ help: 'Segments whose members are left out at snapshot (Phase 7).' }),
+      ResendOfId: f.ref('Broadcast', { label: 'Resend of', help: 'Phase 8: this broadcast resends to those who did not open or click the original.' }),
+      ResendRule: f.pick(['NotOpened', 'NotClicked']),
       Status: f.pick(['Draft', 'Scheduled', 'Snapshotting', 'Sending', 'Paused', 'Sent', 'Cancelled'], { ...c, default: 'Draft' }),
       ScheduledAt: f.datetime(), RecipientTimeZone: f.bool({ default: false }), ThrottlePerHour: f.int(),
       AbTest: f.json({ help: '{ variants: [{ key, subject?, fromName?, emailVersionId? }], samplePercent, waitMinutes }' }),
@@ -188,6 +202,7 @@ export const MKT_OBJECTS: ObjectDef[] = [
       EndForCompanyOnReply: f.bool({ default: false }),
       SendWindow: f.json({ help: '{ days: [1..7], startMinute, endMinute } in the contact time zone.' }),
       MailboxDailyCap: f.int({ default: 50 }), PaceMinutes: f.int({ default: 5 }),
+      ReEnrol: f.pick(['Never', 'AfterEnd'], { default: 'AfterEnd', help: 'Whether a contact who finished may be enrolled again (Phase 7).' }),
     },
   }),
   defineObject({
@@ -274,6 +289,7 @@ export const MKT_OBJECTS: ObjectDef[] = [
     fields: {
       CampaignId: f.id(req), ContactId: f.id(req), Status: f.pick(['Targeted', 'Sent', 'Engaged', 'Responded', 'Converted'], req),
       FirstAt: f.datetime(), UpdatedAt: f.datetime(),
+      Source: f.pick(['Manual', 'Send', 'Form', 'Journey', 'Import'], { help: 'How the member was added; only Manual can be removed. Null on rows before Phase 7.' }),
     },
   }),
   defineObject({

@@ -24,7 +24,7 @@ export const ATTRIBUTION_MOMENTS = ['Created', 'Won'] as const;
 export const TOUCH_KINDS = ['AdClick', 'UtmVisit', 'EmailClick', 'FormSubmit', 'Booking', 'TextReply', 'KeyPageView'] as const;
 export const TOUCH_SOURCE_TYPES = ['WebSession', 'WebEvent', 'MessageEvent', 'FormSubmission', 'Booking', 'Text'] as const;
 export const CONVERSION_EVENTS = ['Won', 'Qualified'] as const;
-export const UPLOAD_STATUSES = ['Pending', 'DryRun', 'Sent', 'Failed', 'Skipped'] as const;
+export const UPLOAD_STATUSES = ['Pending', 'Sending', 'DryRun', 'Sent', 'Failed', 'Skipped'] as const;
 /** Why a conversion upload was not sent, in the order they are checked. */
 export const SKIP_REASONS = ['NotMapped', 'NoConsent', 'NoIdentifier', 'OutsideWindow', 'Disabled'] as const;
 export const VISUALIZATIONS = ['Table', 'Bar', 'Line', 'Number', 'Funnel'] as const;
@@ -83,6 +83,7 @@ export const P5_OBJECTS: ObjectDef[] = [
   defineObject({
     name: 'ReportDefinition', prefix: 'rpt', label: 'Report', plural: 'Reports', group: 'Reports',
     read: 'reports.view', write: 'reports.edit', genericWrite: false,
+    ownerScope: { field: 'OwnerId', sharedField: 'Shared' }, // SR-16: generic reads see own or shared; the builder keeps its own rule
     fields: {
       OwnerId: f.ref('User', { ...c, system: true, label: 'Owner' }), Spec: f.json({ ...req, help: 'ReportSpec (v 1).' }),
       Visualization: f.pick(VISUALIZATIONS, { default: 'Table' }), Shared: f.bool({ default: false }), Description: f.text(),
@@ -91,6 +92,7 @@ export const P5_OBJECTS: ObjectDef[] = [
   defineObject({
     name: 'Dashboard', prefix: 'dsh', label: 'Dashboard', plural: 'Dashboards', group: 'Reports',
     read: 'reports.view', write: 'reports.edit', genericWrite: false,
+    ownerScope: { field: 'OwnerId', sharedField: 'Shared' }, // SR-16
     fields: {
       OwnerId: f.ref('User', { ...c, system: true, label: 'Owner' }),
       Tiles: f.json({ help: '{ reportId: string; width: 1 | 2 | 3 }[], at most 12.' }),
@@ -120,6 +122,7 @@ export const P5_OBJECTS: ObjectDef[] = [
   }),
   defineObject({
     ...ledger, read: 'reports.view', name: 'AttributionResult', prefix: 'atr', label: 'Attribution result', plural: 'Attribution results',
+    scopeVia: [{ field: 'DealId', object: 'Deal' }], // SR-13: rows follow their deal's row scope
     uniques: [['DealId', 'Moment', 'Model', 'TouchpointId']], // TouchpointId null coalesced by the generator; a recompute replaces a deal's rows
     fields: {
       DealId: f.id(req), Moment: f.pick(ATTRIBUTION_MOMENTS, req), Model: f.pick(ATTRIBUTION_MODELS, req), TouchpointId: f.id(),
@@ -130,6 +133,7 @@ export const P5_OBJECTS: ObjectDef[] = [
   }),
   defineObject({
     ...ledger, read: 'ads.view', name: 'ConversionUpload', prefix: 'cvu', label: 'Conversion upload', plural: 'Conversion uploads',
+    scopeVia: [{ field: 'DealId', object: 'Deal' }, { field: 'ContactId', object: 'Contact' }], // SR-13
     uniques: [['UploadKey']],
     fields: {
       AdAccountId: f.id(req), Platform: f.pick(AD_PLATFORMS, req), DealId: f.id(req), ContactId: f.id(req),

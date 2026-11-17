@@ -76,6 +76,27 @@
   }
 }
 
+/* A sheet of paper: the email canvas is white in both themes, so everything on it uses the light tokens.
+   Without this, dark mode put near-white text on the white canvas. */
+.paper {
+  --color-navy: #173a52;
+  --color-navy-soft: #24506f;
+  --color-sky-wash: #e4f1f8;
+  --color-cloud: #faf7ef;
+  --color-cloud-deep: #f1ecdf;
+  --color-gold-wash: #fdf3d9;
+  --color-signal: #a4372b;
+  --color-signal-wash: #f8e9e6;
+  --color-surface: #ffffff;
+  --color-ink: #173a52;
+  --color-ink-soft: #4d6677;
+  --color-rule: #dfdacb;
+  --color-rule-soft: #ece8dc;
+  --shadow-card: 0 1px 0 rgb(23 58 82 / 0.04), 0 1px 3px rgb(23 58 82 / 0.06);
+  color: var(--color-ink);
+  color-scheme: light;
+}
+
 :root[data-theme='dark'] .logo-dark { filter: brightness(0) invert(1); }
 @media (prefers-color-scheme: dark) { :root:not([data-theme='light']) .logo-dark { filter: brightness(0) invert(1); } }
 
@@ -91,6 +112,8 @@ h1, h2, h3 { font-family: var(--font-display); font-weight: 800; letter-spacing:
     @apply h-10 w-full rounded-md border border-rule bg-surface px-3 text-[15px] text-ink placeholder:text-ink-soft/70
       transition-colors hover:border-ink/40 focus:border-ink focus:outline-none focus:ring-2 focus:ring-ink/15;
   }
+  /* A text area grows downward only, so it can never be dragged wider than the card it sits in. */
+  textarea.field { @apply max-w-full resize-y; }
   .label { @apply mb-1 block text-[13px] font-semibold text-ink-soft; }
   .th { @apply px-4 py-2.5 text-left text-[12px] font-semibold uppercase tracking-wider text-ink-soft; }
   .td { @apply px-4 py-3 align-middle text-[15px]; }

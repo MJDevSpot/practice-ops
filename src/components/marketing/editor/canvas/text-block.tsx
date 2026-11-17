@@ -4,6 +4,7 @@ import { EditorContent, useEditor } from '@tiptap/react';
 import StarterKit from '@tiptap/starter-kit';
 import { Bold, Italic, Link2, List, ListOrdered } from 'lucide-react';
 import { useEffect, useRef } from 'react';
+import { TokenPicker } from '@/components/marketing/editor/bar/token-picker';
 
 /**
  * A text block edited in place. Unselected it is a read-only view of the same content; selected it takes typing.
@@ -52,6 +53,7 @@ export function TextBlock({ html, editable, onChange }: { html: string; editable
             if (url.trim() === '') editor.chain().focus().extendMarkRange('link').unsetLink().run();
             else editor.chain().focus().extendMarkRange('link').setLink({ href: url.trim() }).run();
           }, <Link2 className="size-4" aria-hidden />)}
+          <TokenPicker compact onInsert={(t) => editor.chain().focus().insertContent({ type: 'text', text: t }).run()} />
         </div>
       )}
       <EditorContent editor={editor} />

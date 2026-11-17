@@ -9,10 +9,11 @@ import {
 } from '../actions';
 import { ConfirmDialog } from '../confirm-dialog';
 import type { Review } from '../ops';
+import type { AbChoice } from './ab-ops';
+import { AbTest, type AbForm } from './ab-test';
 
-export interface AbForm { variants: { key: string; subject: string }[]; samplePercent: number; waitMinutes: number }
 interface Setup { scheduledAt: string | null; recipientTimeZone: boolean; throttlePerHour: number; includeUnengaged: boolean; ab: AbForm | null }
-interface Props { id: string; status: string; /** A Text broadcast hides the email-only options. */ text?: boolean; capExempt: boolean; setup: Setup; can: { edit: boolean; send: boolean; exempt: boolean } }
+interface Props { id: string; status: string; /** A Text broadcast hides the email-only options. */ text?: boolean; capExempt: boolean; abChoices?: AbChoice[]; setup: Setup; can: { edit: boolean; send: boolean; exempt: boolean } }
 type Dialog = null | 'review' | 'exempt' | 'pause' | 'resume' | 'cancel';
 
 /** The input wants local wall-clock time; the broadcast stores UTC. */
@@ -24,7 +25,7 @@ function toLocalInput(iso: string | null): string {
 }
 
 /** Draft setup, the two-step approval, the cap exemption and pause, resume and cancel. Buttons the person cannot use are disabled with a reason. */
-export function BroadcastControls({ id, status, text = false, capExempt, setup, can }: Props) {
+export function BroadcastControls({ id, status, text = false, capExempt, abChoices = [], setup, can }: Props) {
   const act = useAct();
   const router = useRouter();
   const [pending, start] = useTransition();
@@ -35,8 +36,6 @@ export function BroadcastControls({ id, status, text = false, capExempt, setup, 
   const [zone, setZone] = useState(setup.recipientTimeZone);
   const [throttle, setThrottle] = useState(String(setup.throttlePerHour || ''));
   const [unengaged, setUnengaged] = useState(setup.includeUnengaged);
-  const [abOn, setAbOn] = useState(!!setup.ab);
-  const [ab, setAb] = useState<AbForm>(setup.ab ?? { variants: [{ key: 'A', subject: '' }, { key: 'B', subject: '' }], samplePercent: 10, waitMinutes: 240 });
   const editable = status === 'Draft' || status === 'Paused';
   const closed = (s: string) => s === 'Sent' || s === 'Cancelled';
   const close = () => { setDialog(null); setReason(''); };
@@ -46,7 +45,6 @@ export function BroadcastControls({ id, status, text = false, capExempt, setup, 
     const r = await act(saveSetupAction(id, {
       scheduledAt: at ? new Date(at).toISOString() : undefined, recipientTimeZone: zone,
       ...(text ? {} : { throttlePerHour: Number(throttle) || 0, includeUnengaged: unengaged }),
-      ...(abOn && !text ? { abTest: { variants: ab.variants.map((v) => ({ key: v.key, ...(v.subject.trim() ? { subject: v.subject.trim() } : {}) })), samplePercent: ab.samplePercent, waitMinutes: ab.waitMinutes } } : {}),
     }), 'Setup saved');
     if (r) { setReview(null); router.refresh(); }
   });
@@ -58,7 +56,6 @@ export function BroadcastControls({ id, status, text = false, capExempt, setup, 
     const r = await act(p, msg);
     if (r !== null) done();
   });
-  const setVariant = (i: number, patch: Partial<{ key: string; subject: string }>) => setAb({ ...ab, variants: ab.variants.map((v, j) => (j === i ? { ...v, ...patch } : v)) });
 
   return (
     <>
@@ -78,29 +75,9 @@ export function BroadcastControls({ id, status, text = false, capExempt, setup, 
             <label className="flex items-center gap-2 text-[15px]"><input type="checkbox" checked={zone} onChange={(e) => setZone(e.target.checked)} /> Send at the same local time in each recipient&apos;s time zone</label>
             {!text && <label className="flex items-center gap-2 text-[15px]"><input type="checkbox" checked={unengaged} onChange={(e) => setUnengaged(e.target.checked)} /> Include contacts who have not engaged recently</label>}
             {text && <p className="text-[13px] text-ink-soft md:col-span-2">Texts are held outside quiet hours in each person&apos;s time zone, and each person gets at most the number of marketing texts set in the text settings.</p>}
-            {!text && <div className="md:col-span-2">
-              <label className="flex items-center gap-2 text-[15px] font-semibold"><input type="checkbox" checked={abOn} disabled={!!setup.ab} onChange={(e) => setAbOn(e.target.checked)} /> A/B test the subject</label>
-              {abOn && (
-                <div className="mt-2 space-y-2">
-                  {ab.variants.map((v, i) => (
-                    <div key={i} className="flex flex-wrap gap-2">
-                      <input aria-label={`Variant ${i + 1} key`} className="field w-20" value={v.key} onChange={(e) => setVariant(i, { key: e.target.value })} />
-                      <input aria-label={`Variant ${v.key} subject`} className="field min-w-[220px] flex-1" placeholder="Subject for this variant" value={v.subject} onChange={(e) => setVariant(i, { subject: e.target.value })} />
-                      {ab.variants.length > 2 && <Button type="button" variant="ghost" size="sm" onClick={() => setAb({ ...ab, variants: ab.variants.filter((_, j) => j !== i) })}>Remove</Button>}
-                    </div>
-                  ))}
-                  {ab.variants.length < 5 && <Button type="button" size="sm" onClick={() => setAb({ ...ab, variants: [...ab.variants, { key: String.fromCharCode(65 + ab.variants.length), subject: '' }] })}>Add a variant</Button>}
-                  <div className="flex flex-wrap gap-3">
-                    <label className="text-[13px] font-semibold text-ink-soft">Test audience, percent
-                      <input type="number" min={1} max={100} className="field num mt-1 w-28" value={ab.samplePercent} onChange={(e) => setAb({ ...ab, samplePercent: Number(e.target.value) })} /></label>
-                    <label className="text-[13px] font-semibold text-ink-soft">Wait before the winner is sent, minutes
-                      <input type="number" min={1} className="field num mt-1 w-28" value={ab.waitMinutes} onChange={(e) => setAb({ ...ab, waitMinutes: Number(e.target.value) })} /></label>
-                  </div>
-                </div>
-              )}
-            </div>}
             <div className="md:col-span-2"><Button type="button" variant="primary" onClick={save} disabled={!can.edit || pending}>{pending ? 'Saving…' : 'Save setup'}</Button></div>
           </fieldset>
+          {!text && <div className="mt-4"><AbTest id={id} initial={setup.ab} choices={abChoices} canEdit={can.edit} /></div>}
         </Card>
       )}
 
@@ -121,6 +98,10 @@ export function BroadcastControls({ id, status, text = false, capExempt, setup, 
             <div className="mt-1 text-[14px] font-semibold text-ink">recipients have only default consent (no recorded opt-in)</div>
           </div>
           <p><span className="num font-semibold">{review.audience}</span> contacts are in the audience.</p>
+          <dl className="grid grid-cols-2 gap-2 text-[14px]">
+            <div><dt className="label">Left out by lists</dt><dd className="num font-semibold">{review.excluded.lists}</dd></div>
+            <div><dt className="label">Then left out by segments</dt><dd className="num font-semibold">{review.excluded.segments}</dd></div>
+          </dl>
           <p className="text-ink-soft">{review.summary}</p>
           {review.skips.length > 0 && (
             <div>

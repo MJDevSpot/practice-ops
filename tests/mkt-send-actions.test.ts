@@ -13,7 +13,7 @@ import { createSequence } from '../src/marketing/sequences';
 import { settingsRow } from '../src/marketing/setup';
 import type { Ctx } from '../src/platform/context';
 import { create, query, update } from '../src/platform/records';
-import { world, type World } from './helpers';
+import { seedSendingMailbox, world, type World } from './helpers';
 
 const NOW = new Date('2026-11-12T15:00:00Z');
 const SYS = { system: true } as const;
@@ -63,7 +63,11 @@ beforeAll(async () => {
   await create(ctx, 'SendingDomain', { Name: 'mail.example.com', Purpose: 'Sending', Status: 'Verified', IsDefault: true }, SYS);
   newsId = (await create(ctx, 'SubscriptionType', { Name: 'Act news', PublicLabel: 'News', DefaultState: 'Subscribed' }, SYS)).Id as string;
   editor = await userWith('Edie', ['marketing.view', 'marketing.edit']);
+  await seedSendingMailbox(ctx, 'owner-actions@example.test'); // #42: the sequence actions run on sales sequences, sent from the owner's mailbox
 });
+/** #42: new marketing sequences are retired; these screen actions are the same for a sales sequence. */
+const salesSeq = async () => createSequence(ctx, { name: `Act seq ${++n}`, kind: 'Sales' });
+const salesStep = (delayMinutes = 0) => ({ stepNumber: 1, type: 'AutoEmail' as const, delayMinutes, subject: 'Quick question', body: `Hi {{ contact.FirstName }} ${n}` });
 
 describe('broadcast actions', () => {
   it('review does not schedule; confirm schedules', async () => {
@@ -105,8 +109,8 @@ describe('broadcast actions', () => {
 
 describe('sequence actions', () => {
   it('enrol returns the skipped contacts with plain reasons', async () => {
-    const seq = await createSequence(ctx, { name: `Act seq ${++n}`, kind: 'Marketing', subscriptionTypeId: newsId });
-    await saveStepFor(ctx, seq.Id as string, { stepNumber: 1, type: 'AutoEmail', delayMinutes: 0, emailId: await readyEmail() });
+    const seq = await salesSeq();
+    await saveStepFor(ctx, seq.Id as string, salesStep());
     await activateSequenceFor(ctx, seq.Id as string);
     const a = await contact();
     const first = await enrolFor(ctx, { sequenceId: seq.Id as string, contactIds: [a] });
@@ -118,20 +122,20 @@ describe('sequence actions', () => {
   });
 
   it("editing an Active sequence's step is refused with the pause message", async () => {
-    const seq = await createSequence(ctx, { name: `Act seq ${++n}`, kind: 'Marketing', subscriptionTypeId: newsId });
+    const seq = await salesSeq();
     const id = seq.Id as string;
-    await saveStepFor(ctx, id, { stepNumber: 1, type: 'AutoEmail', delayMinutes: 0, emailId: await readyEmail() });
+    await saveStepFor(ctx, id, salesStep());
     await activateSequenceFor(ctx, id);
-    expect(await message(saveStepFor(ctx, id, { stepNumber: 1, type: 'AutoEmail', delayMinutes: 5, emailId: await readyEmail() }))).toContain('Pause the sequence to edit it');
+    expect(await message(saveStepFor(ctx, id, salesStep(5)))).toContain('Pause the sequence to edit it');
     await pauseSequenceFor(ctx, id);
-    expect((await saveStepFor(ctx, id, { stepNumber: 1, type: 'AutoEmail', delayMinutes: 5, emailId: await readyEmail() })).DelayMinutes).toBe(5);
+    expect((await saveStepFor(ctx, id, salesStep(5))).DelayMinutes).toBe(5);
   });
 });
 
 describe('screen queries', () => {
   it('the list and detail pages read what they ask for', async () => {
-    const seq = await createSequence(ctx, { name: `Act seq ${++n}`, kind: 'Marketing', subscriptionTypeId: newsId });
-    await saveStepFor(ctx, seq.Id as string, { stepNumber: 1, type: 'AutoEmail', delayMinutes: 0, emailId: await readyEmail() });
+    const seq = await salesSeq();
+    await saveStepFor(ctx, seq.Id as string, salesStep());
     await activateSequenceFor(ctx, seq.Id as string);
     const c = await contact();
     await enrolFor(ctx, { sequenceId: seq.Id as string, contactIds: [c] });

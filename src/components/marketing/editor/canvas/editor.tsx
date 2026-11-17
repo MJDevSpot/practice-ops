@@ -5,17 +5,21 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   listVersionsAction, restoreVersionAction, saveDraftAction, saveVersionAction,
 } from '@/app/(app)/marketing/emails/[id]/actions';
-import { InspectorPanel } from '@/components/marketing/editor/panels';
+import { EditorTools } from '@/components/marketing/editor/bar/tools';
+import { SenderFields, type SenderValues, type SubscriptionTypeOption } from '@/components/marketing/editor/bar/sender-fields';
+import { TokenPicker } from '@/components/marketing/editor/bar/token-picker';
+import { InspectorPanel, SmartSubject } from '@/components/marketing/editor/panels';
 import { Button, StatusBadge } from '@/components/ui';
 import type { Block, BlockDocument, CheckResult } from '@/marketing/types';
 import { Canvas, EditorDnd, Palette, type SectionRef } from './canvas';
-import { insertBlock, plainBodyOf, plainDocument, replaceBlock } from './model';
+import { extractSelection, insertBlock, plainBodyOf, plainDocument, replaceBlock } from './model';
 import { PreviewPane, type ContactOption } from './preview-pane';
 
 export interface EditorProps {
   emailId: string; name: string; kind: 'Designed' | 'Plain'; messageClass: string; status: string;
   document: BlockDocument; subject: string; previewText: string; lastVersion: number;
   canEdit: boolean; contacts: ContactOption[]; sections: SectionRef[];
+  sender: SenderValues; subscriptionTypes: SubscriptionTypeOption[]; aiAvailable: boolean; seedCount: number; myEmail: string;
 }
 
 type Saving = { state: 'idle' | 'saving' | 'saved' | 'error'; message?: string; issues?: string[] };
@@ -23,15 +27,17 @@ type VersionRow = { versionNumber: number; at: string; errors: number; warnings:
 
 const AUTOSAVE_MS = 2000;
 
-/** The editor: palette, canvas and preview, with the draft saved two seconds after the last change. */
+/** The editor: palette, canvas and preview, with the draft saved two seconds after the last change and the live preview reloaded then. */
 export function EmailEditor(p: EditorProps) {
   const [doc, setDocRaw] = useState<BlockDocument>(p.document);
   const [subject, setSubjectRaw] = useState(p.subject);
   const [previewText, setPreviewTextRaw] = useState(p.previewText);
+  const subjectRef = useRef<HTMLInputElement>(null);
   const [selected, setSelected] = useState<string | null>(null);
   const [saving, setSaving] = useState<Saving>({ state: 'idle' });
   const [version, setVersion] = useState(p.lastVersion);
   const [changedSince, setChangedSince] = useState(false);
+  const [draftRev, setDraftRev] = useState(0); // bumps after each autosave: the live preview reloads
   const setDoc = (d: BlockDocument) => { setDocRaw(d); setChangedSince(true); };
   const setSubject = (v: string) => { setSubjectRaw(v); setChangedSince(true); };
   const setPreviewText = (v: string) => { setPreviewTextRaw(v); setChangedSince(true); };
@@ -57,7 +63,7 @@ export function EmailEditor(p: EditorProps) {
     setSaving({ state: 'saving' });
     const r = await saveDraftAction(p.emailId, { document: sent.doc, subject: sent.subject || null, previewText: sent.previewText || null });
     if (!alive.current) return r.ok;
-    if (r.ok) { setSaving((s) => (dirty.current ? s : { state: 'saved' })); return true; }
+    if (r.ok) { setSaving((s) => (dirty.current ? s : { state: 'saved' })); setDraftRev((n) => n + 1); return true; }
     dirty.current = true;
     setSaving({ state: 'error', message: `${r.error.message}${r.error.hint ? ` ${r.error.hint}` : ''}`, issues: r.error.issues });
     return false;
@@ -115,6 +121,7 @@ export function EmailEditor(p: EditorProps) {
       dirty.current = false;
       if (timer.current) clearTimeout(timer.current);
       setDocRaw(r.data.document);
+      setDraftRev((n) => n + 1);
       setSelected(null);
       setStatus('Draft');
       setSaving({ state: 'saved' });
@@ -138,10 +145,30 @@ export function EmailEditor(p: EditorProps) {
         {p.canEdit && <Button variant="primary" size="sm" onClick={saveVersion} disabled={busy}><Save className="size-4" aria-hidden />Save version</Button>}
       </div>
       {!p.canEdit && <p className="rounded bg-ink/[0.06] px-3 py-2 text-[13px]">You can view this email but not change it. Editing needs the marketing edit permission.</p>}
+      {/* Tools row and sender row: later packages add their controls here as siblings, in their own components. */}
+      <EditorTools emailId={p.emailId} emailName={p.name} designed={p.kind === 'Designed'} canEdit={p.canEdit} aiAvailable={p.aiAvailable}
+        seedCount={p.seedCount} myEmail={p.myEmail} savedVersion={version} changedSince={changedSince}
+        selection={selected ? extractSelection(doc, selected) : null}
+        onDraft={(d) => { setDoc(d.document); setSelected(null); if (d.subject) setSubject(d.subject); }} />
+      <SenderFields emailId={p.emailId} initial={p.sender} messageClass={p.messageClass} types={p.subscriptionTypes} canEdit={p.canEdit} />
       <div className="grid gap-3 md:grid-cols-2">
-        <div><label className="label" htmlFor="em-subject">Subject</label><input id="em-subject" className="field" value={subject} disabled={!p.canEdit} onChange={(e) => setSubject(e.target.value)} /></div>
+        <div>
+          <label className="label" htmlFor="em-subject">Subject</label>
+          {/* The token button sits beside the box, so the Subject and Preview text boxes line up. */}
+          <div className="flex items-center gap-2">
+            <input id="em-subject" ref={subjectRef} className="field min-w-0 flex-1" value={subject} disabled={!p.canEdit} onChange={(e) => setSubject(e.target.value)} />
+            {p.canEdit && <TokenPicker label="Insert token" onInsert={(t) => {
+              const el = subjectRef.current;
+              const at = el?.selectionStart ?? subject.length;
+              const end = el?.selectionEnd ?? at;
+              setSubject(`${subject.slice(0, at)}${t}${subject.slice(end)}`);
+              requestAnimationFrame(() => { el?.focus(); el?.setSelectionRange(at + t.length, at + t.length); });
+            }} />}
+          </div>
+        </div>
         <div><label className="label" htmlFor="em-preview">Preview text</label><input id="em-preview" className="field" value={previewText} disabled={!p.canEdit} onChange={(e) => setPreviewText(e.target.value)} /></div>
       </div>
+      {p.kind === 'Designed' && <SmartSubject doc={doc} onChange={(d) => setDoc(d)} disabled={!p.canEdit} />}
       {saving.state === 'error' && (
         <div role="alert" className="rounded bg-signal-wash px-3 py-2 text-[13px] text-signal">
           <p className="font-semibold">{saving.message}</p>
@@ -183,7 +210,7 @@ export function EmailEditor(p: EditorProps) {
     </div>
   );
 
-  const preview = <PreviewPane emailId={p.emailId} contacts={p.contacts} version={version} stale={changedSince} />;
+  const preview = <PreviewPane emailId={p.emailId} contacts={p.contacts} version={version} stale={changedSince} draftRev={draftRev} />;
 
   if (p.kind === 'Plain') {
     return (
@@ -205,7 +232,7 @@ export function EmailEditor(p: EditorProps) {
   return (
     <div>
       {bar}
-      <div className="grid gap-4 xl:grid-cols-[220px_minmax(0,1fr)_300px]">
+      <div className="grid gap-4 xl:grid-cols-[240px_minmax(0,1fr)_300px]">
         <EditorDnd doc={doc} enabled={p.canEdit} sections={p.sections} onChange={change}>
           <aside className="min-w-0"><Palette enabled={p.canEdit} sections={p.sections} onAdd={addToEnd} /></aside>
           <div className="grid min-w-0 content-start gap-4">

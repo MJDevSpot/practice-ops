@@ -22,6 +22,7 @@ import { PERMISSIONS } from '../platform/permissions';
 import * as rec from '../platform/records';
 import { clientIp } from '../public/route';
 import { hit } from '../public/ratelimit';
+import { keyedHash } from '../public/tokens';
 
 export interface RestParams { object: string; id?: string; action?: 'undelete' }
 
@@ -33,7 +34,10 @@ export const STATUS_FOR: Record<ErrorCode, number> = {
 };
 
 const MAX_BODY = 1024 * 1024;
-const AUTH_FAIL_LIMIT = 20;
+/** Failed API-key authentications per client IP per minute (REST and events APIs). */
+export const AUTH_FAIL_LIMIT = 20;
+/** The auth-failure bucket for a request's client: keyed hash of the IP, never the raw address. */
+export const authFailureBucket = (req: Request): string => `api-auth:${keyedHash(clientIp(req))}`;
 const KEY_LIMIT = 120;
 const WINDOW_SECONDS = 60;
 
@@ -110,8 +114,8 @@ function queryOpts(url: URL): rec.QueryOpts {
   return opts;
 }
 
-/** Windows are fixed-length and aligned to the epoch, as in public/ratelimit.ts. */
-async function authFailures(db: Db, bucket: string, now: Date): Promise<{ hits: number; resetAt: Date }> {
+/** Failed authentications counted in a bucket this minute, without counting one. Windows are fixed-length and aligned to the epoch, as in public/ratelimit.ts. */
+export async function authFailures(db: Db, bucket: string, now: Date): Promise<{ hits: number; resetAt: Date }> {
   const ms = WINDOW_SECONDS * 1000;
   const start = Math.floor(now.getTime() / ms) * ms;
   const [r] = await rows<{ hits: number }>(db, sql`select "hits" from "rate_limit" where "bucket" = ${bucket} and "window_start" = ${new Date(start).toISOString()}::timestamptz`);
@@ -164,7 +168,7 @@ export async function handleRest(req: Request, params: RestParams, deps?: { db?:
     const now = deps?.now ?? new Date();
 
     // Failed attempts are counted per IP and the count is checked before any key lookup.
-    const bucket = `api-auth:${clientIp(req)}`;
+    const bucket = authFailureBucket(req);
     const failures = await authFailures(db, bucket, now);
     if (failures.hits >= AUTH_FAIL_LIMIT) return respond(limitedOut(failures.resetAt, now));
     let ctx: Ctx;

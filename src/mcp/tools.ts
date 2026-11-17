@@ -22,6 +22,9 @@ import { MARKETING_TOOLS } from './marketing-tools';
 import { P3_TOOLS } from './p3-tools';
 import { P4_TOOLS } from './p4-tools';
 import { P5_TOOLS } from './p5-tools';
+import { P6_TOOLS } from './p6-tools';
+import { MU_TOOLS } from './mu-tools';
+import { P8_TOOLS } from './p8-tools';
 
 export type { Kind, ToolDef } from './tool-kit';
 const durationArgs = {
@@ -423,7 +426,7 @@ const CORE_TOOLS: ToolDef[] = [
 // ── Execution: dry run, idempotency, and the two-step confirmation, applied uniformly ────────────────
 /** Every tool the server exposes: the core practice tools, then the Phase 0 platform tools. */
 export const TOOLS: ToolDef[] = [...CORE_TOOLS, ...BANK_TOOLS, ...CLIENT_TOOLS, ...PLATFORM_TOOLS, ...CRM_TOOLS, ...BASECAMP_TOOLS, ...BOARD_TOOLS, ...MARKETING_TOOLS, ...P3_TOOLS,
-  ...P4_TOOLS, ...P5_TOOLS];
+  ...P4_TOOLS, ...P5_TOOLS, ...P6_TOOLS, ...MU_TOOLS, ...P8_TOOLS];
 
 export const COMMON_WRITE = {
   dry_run: z.boolean().optional().describe('True: run every check and return exactly what would change, then change nothing.'),

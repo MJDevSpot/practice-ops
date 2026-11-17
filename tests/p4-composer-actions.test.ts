@@ -12,7 +12,7 @@ import { loadOptions } from '../src/components/automation/options';
 import type { AutomationGraph } from '../src/automation/types';
 import type { Ctx } from '../src/platform/context';
 import { create } from '../src/platform/records';
-import { addUser, world, type World } from './helpers';
+import { addUser, seedLegacyMarketingSequence, world, type World } from './helpers';
 
 const code = (p: Promise<unknown>) => p.then(() => 'OK', (e) => e.code ?? String(e));
 
@@ -134,14 +134,21 @@ describe('Phase B: text steps and text broadcasts', () => {
   });
 
   it('saves an AutoText sequence step only with texting on and a Ready template', async () => {
-    const seq = await createSequenceFor(w.owner, { name: `Seq ${tag()}`, kind: 'Marketing' });
+    // #42: new marketing sequences are retired, so the step checks run on a sales sequence.
+    const retired = await createSequenceFor(w.owner, { name: `Seq ${tag()}`, kind: 'Marketing' }).then(() => 'OK', (e) => e.details?.code);
+    expect(retired).toBe('MARKETING_SEQUENCES_RETIRED');
+    const seq = await createSequenceFor(w.owner, { name: `Seq ${tag()}`, kind: 'Sales' });
+    const legacy = (await seedLegacyMarketingSequence(w.owner, { name: `Legacy ${tag()}`, status: 'Draft', steps: [] })).sequenceId;
     const step = { stepNumber: 1, type: 'AutoText' as const, delayMinutes: 0, textTemplateId: ready };
     await saveTextSettingsFor(w.owner, { enabled: false });
     expect(await code(saveStepFor(w.owner, seq.Id as string, step))).toBe('VALIDATION');
     await saveTextSettingsFor(w.owner, { enabled: true });
     expect(await code(saveStepFor(w.owner, seq.Id as string, { ...step, textTemplateId: draft }))).toBe('VALIDATION');
     expect((await saveStepFor(w.owner, seq.Id as string, step)).TextTemplateId).toBe(ready);
-    expect(await code(saveStepFor(sales, seq.Id as string, step))).toBe('PERMISSION_DENIED');
+    // Without marketing.edit, a (legacy) marketing sequence's steps cannot be changed; without marketing.salesSequences, a sales one's.
+    expect(await code(saveStepFor(sales, legacy, step))).toBe('PERMISSION_DENIED');
+    const contributor = (await addUser(w, `Cy${tag()}`, 'Contributor')).ctx;
+    expect(await code(saveStepFor(contributor, seq.Id as string, step))).toBe('PERMISSION_DENIED');
   });
 
   it('saves a journey with a send_text step and a TextReply wait, and refuses a long contains or an unready template', async () => {

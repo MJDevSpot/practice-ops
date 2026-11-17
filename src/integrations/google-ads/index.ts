@@ -49,8 +49,8 @@ export function googleAdsAdapter(deps?: { fetch?: typeof fetch; env?: Record<str
     if (!res.ok) {
       const err = (parseJson(text) as Json | undefined)?.error;
       if (res.status === 400 && err === 'invalid_grant') {
-        if (refreshing) return Promise.reject(new OpsError('TOKEN_REVOKED', 'Google refused the stored sign-in.', 'Reconnect the Google Ads account.', { status: 400, body: safeText(text, sec) }));
-        return Promise.reject(invalid('Google refused the sign-in code.', 'Start the connection again.', { status: 400, body: safeText(text, sec) }));
+        if (refreshing) return Promise.reject(new OpsError('TOKEN_REVOKED', 'Google refused the stored sign-in.', 'Reconnect the Google Ads account.', { status: 400, untrustedPlatformText: safeText(text, sec) }));
+        return Promise.reject(invalid('Google refused the sign-in code.', 'Start the connection again.', { status: 400, untrustedPlatformText: safeText(text, sec) }));
       }
       throw httpError(res.status, text, sec, refreshing ? 'refreshing the sign-in' : 'finishing the sign-in');
     }

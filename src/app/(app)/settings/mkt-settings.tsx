@@ -4,6 +4,7 @@ import { useState, useTransition } from 'react';
 import { useAct } from '@/components/shell';
 import { Button, Card } from '@/components/ui';
 import { saveSettingsAction } from './mkt-actions';
+import { MergeDefaultsSection } from './mkt-merge-defaults';
 
 export interface MarketingSettingsRow {
   FrequencyCapCount: number; FrequencyCapDays: number; UnengagedSends: number; SoftBounceLimit: number; QuietStartMinute: number; QuietEndMinute: number;
@@ -56,6 +57,7 @@ export function MarketingSettingsSection({ settings: s, aiAvailable }: { setting
           <div className="flex items-end"><Button type="submit" variant="secondary" disabled={pending}>Save settings</Button></div>
         </form>
       </Card>
+      <MergeDefaultsSection />
     </section>
   );
 }

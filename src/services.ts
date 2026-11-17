@@ -20,15 +20,18 @@ import './integrations/meta';
 import './integrations/linkedin';
 import './marketing';
 import './automation';
+import './ops';
 import { migrate, openNeon, openPglite, type DbHandle } from './db/client';
 import { databasePolicy } from './db/policy';
 import { loadActor } from './domain/access';
 import { bootstrap, ensureOwnerGrants, seedDemo } from './domain/seed';
 import { ensureCrmSetup } from './crm/grants';
 import { ensureMarketingSetup, ensureP3Setup } from './marketing/setup';
+import { ensureStarterTemplates } from './marketing/starter-templates';
 import { ensureP5Setup } from './marketing/setup';
 import { ensureAutomationSetup } from './automation/setup';
 import { ensureP4Setup } from './marketing/sms-setup';
+import { ensureP6Setup } from './ops/setup';
 import { makeCtx, type Channel, type Ctx } from './platform/context';
 import { OpsError } from './platform/errors';
 import { SITE } from './site/config';
@@ -56,6 +59,7 @@ export * as marketing from './marketing';
 export * as automation from './automation';
 export * as ads from './marketing/ads-index';
 export * as reports from './marketing/reports-index';
+export * as ops from './ops';
 export * as expenses from './domain/expenses';
 export * as exports from './domain/exports';
 export * as rateLimit from './public/ratelimit';
@@ -80,9 +84,11 @@ async function open(): Promise<DbHandle> {
   await ensureCrmSetup(handle.db);
   await ensureMarketingSetup(handle.db);
   await ensureP3Setup(handle.db);
+  await ensureStarterTemplates(handle.db);
   await ensureP5Setup(handle.db);
   await ensureAutomationSetup(handle.db);
   await ensureP4Setup(handle.db);
+  await ensureP6Setup(handle.db);
   // Fictional data only, and only where there is no real database. All or nothing, and skipped once clients exist.
   if (!url && process.env.OPS_SEED_DEMO !== 'off') {
     const owner = await loadActor(handle.db, { email });

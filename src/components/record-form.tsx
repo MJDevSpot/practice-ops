@@ -6,7 +6,8 @@ import { useRouter } from 'next/navigation';
 import { useState, useTransition } from 'react';
 import { addLineAction, createContractAction, createRecordAction, recordDeliveryAction, setCostRateAction, updateRecordAction, type Result } from '@/app/actions';
 import { parseMoney, parseQuantity } from '@/platform/money';
-import { useAct } from './shell';
+import { formErrorText } from './a11y';
+import { useToast } from './shell';
 import { Button } from './ui';
 
 export interface FormField {
@@ -25,7 +26,7 @@ export function RecordForm({ title, lead, trigger, fields, decision, submitLabel
   const [open, setOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [pending, start] = useTransition();
-  const act = useAct();
+  const toast = useToast();
   const router = useRouter();
 
   function submit(fd: FormData) {
@@ -49,7 +50,10 @@ export function RecordForm({ title, lead, trigger, fields, decision, submitLabel
         : kind.kind === 'line' ? addLineAction({ contract: kind.contract, name: s('name'), unit: s('unit'), quantity: v.quantity as number, unitPrice: v.unitPrice as number, revenueSchedule: s('revenueSchedule'), startDate: s('startDate'), endDate: s('endDate') })
         : kind.kind === 'delivery' ? recordDeliveryAction({ line: kind.line, quantity: v.quantity as number, date: s('date'), description: s('description') })
         : setCostRateAction({ user: s('user'), hourlyCost: v.hourlyCost as number, effectiveStartDate: s('effectiveStartDate'), notes: s('notes') });
-      const data = (await act(call, `${title}: saved`)) as { Id?: string; contract?: { Id: string } } | null;
+      const r = await call;
+      if (!r.ok) { setError(formErrorText(r.error)); return; }
+      toast({ title: `${title}: saved` });
+      const data = r.data as { Id?: string; contract?: { Id: string } } | null;
       if (!data) return;
       setOpen(false);
       if (kind.kind === 'record' && kind.go && data.Id) router.push(`${kind.go}/${data.Id}`);

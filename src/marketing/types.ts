@@ -38,8 +38,18 @@ export interface OutboundMessage {
 
 export interface SegmentRule {
   all?: SegmentRule[]; any?: SegmentRule[]; not?: SegmentRule;
-  field?: string; op?: 'eq' | 'ne' | 'gt' | 'gte' | 'lt' | 'lte' | 'in' | 'contains' | 'isNull' | 'notNull'; value?: unknown;
+  field?: string; op?: 'eq' | 'ne' | 'gt' | 'gte' | 'lt' | 'lte' | 'in' | 'contains' | 'isNull' | 'notNull'
+    /** Phase 7 (#38), date fields only: `value` is `{ days }`; withinLast is the `days` up to now, olderThan is before that. */
+    | 'withinLast' | 'olderThan'; value?: unknown;
   inList?: string;
+  /** Phase 7 (#38): a live member of another segment (as of its last refresh). A segment that reaches itself is refused on save. */
+  inSegment?: string;
+  /** Phase 7 (#38): opted out of all marketing, or of one subscription type (an all-marketing opt-out counts for every type). */
+  subscription?: { state: 'optedOut'; typeId?: string };
+  /** Phase 7 (#38): has a live run (Active or Waiting) of this journey. */
+  inJourney?: string;
+  /** Phase 7 (#38): has a live enrolment (Active or Paused) in this sequence. */
+  inSequence?: string;
   engagement?: { kind: 'opened' | 'clicked' | 'sent' | 'none'; days: number; emailId?: string };
   /** Phase 3 (3.6): at least `minCount` matching web events in the last `days` days (bots never count). */
   web?: { match: EventMatch; minCount: number; days: number };
@@ -55,11 +65,29 @@ export interface Block {
   mobile?: Record<string, unknown>;
   /** columns: one list of block ids per column. */
   columns?: string[][];
-  /** Show only to contacts in this segment (or hide with `hideFor`). */
+  /** Legacy: show only to contacts in this segment (or hide with `hideFor`); read as `visibility` (Phase 7). */
   showFor?: string; hideFor?: string;
+  /** Phase 7 (#35): show or hide by audience. */
+  visibility?: BlockVisibility;
+  /** Phase 7 (#35): alternative props, ordered, first match wins; otherwise the block's own props. */
+  variants?: BlockVariant[];
 }
 /** The stored email: a flat map of typed blocks plus the order of top-level blocks. */
-export interface BlockDocument { version: 1; root: string[]; blocks: Record<string, Block> }
+export interface BlockDocument {
+  version: 1; root: string[]; blocks: Record<string, Block>;
+  /** Phase 7 (#35): smart subject, first match wins; otherwise the email's subject. */
+  subjectVariants?: SubjectVariant[];
+}
+
+/** Phase 7 (#35). Who a content rule matches. Empty arrays never match. Membership is read at send time, never recomputed. */
+export interface AudienceRule { segmentIds?: string[]; listIds?: string[]; lifecycleStages?: string[] }
+export interface BlockVisibility { show?: AudienceRule; hide?: AudienceRule }
+export interface BlockVariant { key: string; when: AudienceRule; props: Record<string, unknown> }
+export interface SubjectVariant { key: string; when: AudienceRule; subject: string; previewText?: string }
+
+/** Phase 7 (#36). A personalisation token and where the picker shows it. */
+export type TokenPath = `${'contact' | 'account' | 'deal' | 'sender'}.${string}`;
+export interface TokenDef { path: TokenPath; label: string; group: 'Contact' | 'Company' | 'Deal' | 'Sender'; custom: boolean }
 
 export interface SendWindow { days: number[]; startMinute: number; endMinute: number }
 export interface AbVariant { key: string; subject?: string; fromName?: string; emailVersionId?: string }
@@ -69,7 +97,7 @@ export interface StepInput {
   emailId?: string; subject?: string; body?: string; taskTitle?: string; variants?: AbVariant[]; isActive?: boolean;
 }
 /** DNS lookup seam (tests inject fixtures; production uses DNS over HTTPS). */
-export type DnsResolver = (name: string, type: 'TXT' | 'CNAME' | 'MX') => Promise<string[]>;
+export type DnsResolver = (name: string, type: 'TXT' | 'CNAME' | 'MX', signal?: AbortSignal) => Promise<string[]>;
 /** An SNS HTTP POST body as AWS sends it. */
 export interface SnsEnvelope {
   Type: 'Notification' | 'SubscriptionConfirmation' | 'UnsubscribeConfirmation'; MessageId: string; TopicArn: string; Message: string;

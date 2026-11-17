@@ -40,7 +40,7 @@ export default async function InboxPage({ searchParams }: { searchParams: Promis
           <Link key={f.key} href={href({ status: f.key })} aria-current={f.key === status ? 'page' : undefined}
             className={cx('rounded-md border px-3 py-1.5 text-[14px] font-semibold', f.key === status ? 'border-navy bg-navy text-white' : 'border-rule bg-surface text-ink')}>{f.label}</Link>
         ))}
-        <Link href={href({ mine: !mine })} aria-pressed={mine}
+        <Link href={href({ mine: !mine })} aria-current={mine ? 'page' : undefined}
           className={cx('ml-2 rounded-md border px-3 py-1.5 text-[14px] font-semibold', mine ? 'border-navy bg-navy text-white' : 'border-rule bg-surface text-ink')}>Assigned to me</Link>
       </nav>
       <div className="grid gap-4 lg:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]">

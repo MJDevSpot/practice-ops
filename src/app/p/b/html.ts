@@ -1,5 +1,6 @@
 /** Plain server-rendered HTML for the public booking pages (package 3.B2). Scripts only for time-zone detection and Turnstile. */
 import { randomBytes } from 'node:crypto';
+import { HONEYPOT_FIELD, renderToken } from '../../../integrations/turnstile';
 
 /** Escapes text for HTML element content and double-quoted attributes. */
 export const esc = (s: unknown) =>
@@ -10,7 +11,7 @@ h1{font-size:1.4rem}h2{font-size:1.05rem;margin:18px 0 6px}label{display:block;m
 input[type=text],input[type=email],textarea{font:inherit;width:100%;box-sizing:border-box;padding:8px;border:1px solid #bbb;border-radius:6px}
 .slots{display:flex;flex-wrap:wrap;gap:6px}.slot{display:inline-flex;align-items:center;gap:4px;border:1px solid #bbb;border-radius:6px;padding:4px 8px;font-weight:400;margin:0}
 button{font:inherit;margin-top:16px;padding:10px 18px;cursor:pointer;border:0;border-radius:6px;background:#0b57d0;color:#fff}
-.msg{background:#f2f6f2;padding:10px 12px;border-radius:6px}.err{background:#fdecea;padding:10px 12px;border-radius:6px}.muted{color:#555}a{color:#0b57d0}nav{display:flex;justify-content:space-between;margin:12px 0}`;
+.msg{background:#f2f6f2;padding:10px 12px;border-radius:6px}.err{background:#fdecea;padding:10px 12px;border-radius:6px}.muted{color:#555}.hp{position:absolute;left:-10000px;width:1px;height:1px;overflow:hidden}a{color:#0b57d0}nav{display:flex;justify-content:space-between;margin:12px 0}`;
 
 const TURNSTILE = 'https://challenges.cloudflare.com';
 
@@ -42,9 +43,10 @@ export function timeLabel(t: number, tz: string): string {
 /** Redirects once to add the browser's own time zone when the URL has none. */
 export const TZ_SCRIPT = `(function(){try{var u=new URL(location.href);if(u.searchParams.get('tz'))return;var z=Intl.DateTimeFormat().resolvedOptions().timeZone;if(z){u.searchParams.set('tz',z);location.replace(u.toString())}}catch(e){}})();`;
 
-/** The slot picker: slots grouped by local day as radio buttons, then name, email and the page's questions. */
+/** The slot picker: slots grouped by local day as radio buttons, then name, email and the page's questions. Without a Turnstile
+ *  site key it carries the honeypot field and a signed render time (`now`, default the current time) instead. */
 export function bookingForm(input: {
-  slug: string; tz: string; slots: string[]; questions: { id: string; label: string; required?: boolean }[]; siteKey: string | null; visitorId: string | null;
+  slug: string; tz: string; slots: string[]; questions: { id: string; label: string; required?: boolean }[]; siteKey: string | null; visitorId: string | null; now?: Date;
 }): string {
   const days = new Map<string, string[]>();
   for (const s of input.slots) {
@@ -54,7 +56,9 @@ export function bookingForm(input: {
   const groups = [...days.entries()].map(([day, list]) => `<h2>${esc(day)}</h2><div class="slots">${list.map((s) =>
     `<label class="slot"><input type="radio" name="startAt" value="${esc(s)}" required> ${esc(timeLabel(Date.parse(s), input.tz))}</label>`).join('')}</div>`).join('\n');
   const qs = input.questions.map((q) => `<label for="q_${esc(q.id)}">${esc(q.label)}</label><textarea id="q_${esc(q.id)}" name="${esc(q.id)}" maxlength="500"${q.required ? ' required' : ''}></textarea>`).join('\n');
-  const ts = input.siteKey ? `<div class="cf-turnstile" data-sitekey="${esc(input.siteKey)}"></div><script src="${TURNSTILE}/turnstile/v0/api.js" async defer></script>` : '';
+  const ts = input.siteKey ? `<div class="cf-turnstile" data-sitekey="${esc(input.siteKey)}"></div><script src="${TURNSTILE}/turnstile/v0/api.js" async defer></script>`
+    : `<div class="hp" aria-hidden="true"><label>Leave this empty<input type="text" name="${HONEYPOT_FIELD}" tabindex="-1" autocomplete="off"></label></div>
+<input type="hidden" name="renderedAt" value="${esc(renderToken(input.now ?? new Date()))}">`;
   return `<form method="post" action="/p/b/${esc(encodeURIComponent(input.slug))}/book">
 ${groups}
 <label for="b_name">Your name</label><input id="b_name" type="text" name="name" maxlength="200" required autocomplete="name">

@@ -5,7 +5,7 @@ import { screenCtx } from '@/auth/session';
 import { OpsError, type Ctx } from '@/services';
 import {
   activateSequenceFor, createSequenceFor, enrolFor, enrolListFor, exitFor, pauseEnrollmentFor, pauseSequenceFor, restartFor, saveStepFor,
-  searchContactsFor, type StepForm,
+  searchContactsFor, setExitRulesFor, type ExitRulesForm, type StepForm,
 } from './ops';
 
 type Result<T = unknown> = { ok: true; data: T } | { ok: false; error: { code: string; message: string; hint?: string } };
@@ -52,4 +52,7 @@ export async function restartAction(ids: string[], step: number) {
 }
 export async function exitAction(id: string, reason: string) {
   return run((c) => exitFor(c, id, reason));
+}
+export async function setExitRulesAction(id: string, form: ExitRulesForm, keepCustomGoal: boolean) {
+  return run((c) => setExitRulesFor(c, id, form, keepCustomGoal));
 }

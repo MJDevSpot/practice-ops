@@ -25,7 +25,7 @@ import type { Ctx } from '../src/platform/context';
 import { systemCtx } from '../src/platform/jobs';
 import * as ledger from '../src/platform/ledger';
 import { create, update } from '../src/platform/records';
-import { addUser, world, type World } from './helpers';
+import { addUser, seedLegacyMarketingSequence, seedSendingMailbox, world, type LegacyStep, type World } from './helpers';
 
 const NOW = new Date('2026-11-12T19:00:00Z'); // Thursday: 14:00 New York, 13:00 Chicago, 11:00 Los Angeles
 const MIN = 60_000;
@@ -130,9 +130,32 @@ afterAll(() => {
 
 // ── Sequences ────────────────────────────────────────────────────────────────────────────────────────
 
+let salesMailbox: string | null = null;
+/** A sales sequence (pace 0) sent from the owner's own mailbox, for the enrolment rules that only sales sequences still run. */
+async function salesSequence(name: string, steps: Parameters<typeof saveStep>[2][]): Promise<string> {
+  salesMailbox ??= await seedSendingMailbox(o, `owner-texts-${++n}@example.test`);
+  const seq = (await createSequence(o, { name, kind: 'Sales' })).Id as string;
+  await update(o, 'Sequence', seq, { PaceMinutes: 0 }, SYS);
+  for (const s of steps) await saveStep(o, seq, s);
+  await activateSequence(o, seq);
+  return seq;
+}
+/**
+ * P8.6: the text-step engine tests ran on a legacy marketing sequence; the engine now runs sales sequences only, so they run
+ * on an active sales sequence (pace 0, `extra` Sequence fields) with these contacts enrolled now.
+ */
+async function running(name: string, steps: LegacyStep[], contactIds: string[], extra: Row = {}): Promise<string> {
+  const seq = await salesSequence(name, steps as Parameters<typeof saveStep>[2][]);
+  if (Object.keys(extra).length) await update(o, 'Sequence', seq, extra, SYS);
+  await enroll(o, { sequenceId: seq, contactIds });
+  return seq;
+}
+const retiredCode = (p: Promise<unknown>) => p.then(() => 'OK', (e) => (e.details?.code as string | undefined) ?? e.code ?? String(e));
+
 describe('sequence AutoText steps', () => {
-  it('a text step needs texting Enabled and a Ready template, to save and to activate; Marketing and Sales both allowed', async () => {
-    const seq = (await createSequence(o, { name: `Text nurture ${++n}`, kind: 'Marketing' })).Id as string;
+  it('a text step needs texting Enabled and a Ready template, to save and to activate; Marketing is retired', async () => {
+    // #42: the save and activate checks run on a sales sequence (new marketing sequences are retired; see the end).
+    const seq = (await createSequence(o, { name: `Text outreach ${++n}`, kind: 'Sales' })).Id as string;
     const step = { stepNumber: 1, type: 'AutoText' as const, delayMinutes: 0, textTemplateId: ids.tpl! };
     await settings({ Enabled: false });
     try {
@@ -154,22 +177,23 @@ describe('sequence AutoText steps', () => {
     }
     expect((await activateSequence(o, seq)).Status).toBe('Active');
 
-    const sales = (await createSequence(o, { name: `Sales texts ${++n}`, kind: 'Sales' })).Id as string;
-    expect((await saveStep(o, sales, step)).Type).toBe('AutoText');
-    // A person without marketing.edit cannot add a text step to a marketing sequence.
+    // Marketing (#42, Q1; P8.6): a new one cannot be created, and a legacy one takes no step and cannot be activated.
+    expect(await retiredCode(createSequence(o, { name: `Text nurture ${++n}`, kind: 'Marketing' }))).toBe('MARKETING_SEQUENCES_RETIRED');
+    const mkt = (await seedLegacyMarketingSequence(o, { name: `Text nurture ${++n}`, status: 'Draft', steps: [] })).sequenceId;
+    expect(await retiredCode(saveStep(o, mkt, step))).toBe('MARKETING_SEQUENCES_RETIRED');
+    expect(await retiredCode(activateSequence(o, mkt))).toBe('MARKETING_SEQUENCES_RETIRED');
+    // A person without marketing.edit cannot add a text step to a marketing sequence (nor, without marketing.salesSequences, to a sales one).
     const contributor = (await addUser(w, `Cora${++n}`, 'Contributor')).ctx;
+    expect(await code(saveStep(contributor, mkt, step))).toBe('PERMISSION_DENIED');
     expect(await code(saveStep(contributor, seq, step))).toBe('PERMISSION_DENIED');
   });
 
   it('texts a consented contact and blocks an unconsented one with the reason; both enrolments continue', async () => {
     await clearQueue();
-    const seq = (await createSequence(o, { name: `Text then task ${++n}`, kind: 'Marketing' })).Id as string;
-    await saveStep(o, seq, { stepNumber: 1, type: 'AutoText', delayMinutes: 0, textTemplateId: ids.tpl! });
-    await saveStep(o, seq, { stepNumber: 2, type: 'Task', delayMinutes: 60, taskTitle: 'Call them' });
-    await activateSequence(o, seq);
     const good = await ready('512', { FirstName: 'Robin' });
     const bad = await person();
-    expect((await enroll(o, { sequenceId: seq, contactIds: [good.id, bad.id] })).enrolled).toBe(2);
+    const seq = await running(`Text then task ${++n}`, [{ stepNumber: 1, type: 'AutoText', delayMinutes: 0, textTemplateId: ids.tpl! },
+      { stepNumber: 2, type: 'Task', delayMinutes: 60, taskTitle: 'Call them' }], [good.id, bad.id]);
 
     await tickSequences(o, { now: NOW });
     const eg = await enrolmentOf(seq, good.id);
@@ -206,14 +230,17 @@ describe('sequence AutoText steps', () => {
 
   it('enrols a contact with only a text number; a contact without one is recorded invalid_number and moves on', async () => {
     await clearQueue();
-    const seq = (await createSequence(o, { name: `Text only ${++n}`, kind: 'Marketing' })).Id as string;
-    await saveStep(o, seq, { stepNumber: 1, type: 'AutoText', delayMinutes: 0, textTemplateId: ids.tpl2! });
-    await saveStep(o, seq, { stepNumber: 2, type: 'AutoText', delayMinutes: 2 * D, textTemplateId: ids.tpl! });
-    await activateSequence(o, seq);
     const phoneOnly = await ready('512', { Email: null });
     const emailOnly = await person('512', {}, false);
-    const r = await enroll(o, { sequenceId: seq, contactIds: [phoneOnly.id, emailOnly.id] });
+    const textSteps = [{ stepNumber: 1, type: 'AutoText' as const, delayMinutes: 0, textTemplateId: ids.tpl2! },
+      { stepNumber: 2, type: 'AutoText' as const, delayMinutes: 2 * D, textTemplateId: ids.tpl! }];
+    // The enrolment rule (a sequence with text steps takes a contact with only a text number), then the engine part on a
+    // second sales sequence with both in it.
+    const sales = await salesSequence(`Text only sales ${++n}`, textSteps);
+    const r = await enroll(o, { sequenceId: sales, contactIds: [phoneOnly.id, emailOnly.id] });
     expect(r).toEqual({ enrolled: 2, skipped: [] });
+    await w.handle.db.execute(sql`update "enrollment" set "status" = 'Exited', "exit_reason" = 'Manual', "next_step_at" = null where "sequence_id" = ${sales}`);
+    const seq = await running(`Text only ${++n}`, textSteps, [phoneOnly.id, emailOnly.id]);
     await tickSequences(o, { now: NOW });
     const ep = await enrolmentOf(seq, phoneOnly.id);
     const ee = await enrolmentOf(seq, emailOnly.id);
@@ -222,21 +249,15 @@ describe('sequence AutoText steps', () => {
     expect(ee).toMatchObject({ status: 'Active', step_number: 2 });
     expect((ee.variants as Row).textBlocks).toEqual({ 1: 'invalid_number' });
     // An email sequence still refuses a contact with no email address.
-    const mail = (await createSequence(o, { name: `Email only ${++n}`, kind: 'Marketing' })).Id as string;
-    await saveStep(o, mail, { stepNumber: 1, type: 'Task', delayMinutes: 0 });
-    await activateSequence(o, mail);
+    const mail = await salesSequence(`Email only ${++n}`, [{ stepNumber: 1, type: 'Task', delayMinutes: 0 }]);
     expect((await enroll(o, { sequenceId: mail, contactIds: [phoneOnly.id] })).skipped).toEqual([{ contactId: phoneOnly.id, reason: 'invalid_address' }]);
   });
 
   it("applies the sequence's SendWindow to a text step: the text waits, and the next step counts from when it goes", async () => {
     await clearQueue();
-    const seq = (await createSequence(o, { name: `Weekend texts ${++n}`, kind: 'Marketing' })).Id as string;
-    await update(o, 'Sequence', seq, { SendWindow: { days: [6, 7], startMinute: 600, endMinute: 1020 } }, SYS);
-    await saveStep(o, seq, { stepNumber: 1, type: 'AutoText', delayMinutes: 0, textTemplateId: ids.tpl! });
-    await saveStep(o, seq, { stepNumber: 2, type: 'Task', delayMinutes: 30 });
-    await activateSequence(o, seq);
     const p = await ready('512'); // Austin: America/Chicago
-    await enroll(o, { sequenceId: seq, contactIds: [p.id] });
+    const seq = await running(`Weekend texts ${++n}`, [{ stepNumber: 1, type: 'AutoText', delayMinutes: 0, textTemplateId: ids.tpl! },
+      { stepNumber: 2, type: 'Task', delayMinutes: 30 }], [p.id], { SendWindow: { days: [6, 7], startMinute: 600, endMinute: 1020 } });
     await tickSequences(o, { now: NOW });
     const e = await enrolmentOf(seq, p.id);
     const [s] = await sendsFor(e.id as string);

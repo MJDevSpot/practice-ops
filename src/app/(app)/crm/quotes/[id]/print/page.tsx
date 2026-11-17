@@ -41,6 +41,7 @@ export default async function QuotePrintPage({ params }: { params: Promise<{ id:
         </div>
       </section>
 
+      <div className="overflow-x-auto">
       <table className="w-full border-collapse text-[14px]">
         <thead>
           <tr className="border-b border-rule text-left print:border-black">
@@ -65,6 +66,7 @@ export default async function QuotePrintPage({ params }: { params: Promise<{ id:
           </tfoot>
         )}
       </table>
+      </div>
 
       {quote.Terms ? (
         <section className="mt-8 break-inside-avoid">

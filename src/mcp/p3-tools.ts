@@ -240,8 +240,19 @@ export const P3_TOOLS: ToolDef[] = [
       automationId: id('automation', 'list_automations'), triggers: triggers.optional(), entryPolicy: z.enum(['Once', 'ReEnter']).optional().describe('Once: a subject enters once ever. ReEnter: again on the triggers named in reEntryTriggerIds.'),
       reEntryTriggerIds: z.array(z.string().min(1).max(64)).max(10).optional(), suppressionListId: id('list', 'create_list').nullable().optional(), suppressionSegmentId: id('segment', 'list_segments').nullable().optional(),
       goal: z.unknown().optional().describe('A contact segment rule; a contact who matches leaves with reason Goal. null clears it.'),
+      exits: z.object({ reply: z.boolean(), meeting: z.boolean(), dealCreated: z.boolean(), companyWide: z.boolean() }).nullable().optional()
+        .describe('Journey exits: a reply, a booked meeting or a new deal takes the person out (companyWide: everyone at their company). null turns them all off.'),
+      exitRules: z.object({ onReply: z.enum(['email', 'text', 'any']) }).nullable().optional().describe('Which replies count for the reply exit: email, text or any (default any).'),
+      replyMatch: z.enum(['Thread', 'AnyInbound']).optional()
+        .describe('Thread: only a reply to this journey\'s own emails (or a text from the number it texted) counts; the default for new journeys. AnyInbound: any email or text from the person counts (journeys made before this setting).'),
+      window: z.object({ days: z.array(z.number().int().min(1).max(7)).min(1).max(7), startMinute: z.number().int().min(0).max(1440), endMinute: z.number().int().min(0).max(1440) }).nullable().optional()
+        .describe('Send window in the contact\'s time zone: days 1 (Monday) to 7 (Sunday), minutes after midnight. A send step outside it waits. null: any time.'),
+      pauseDates: z.array(z.object({ from: z.string().max(10), to: z.string().max(10) })).max(50).nullable().optional().describe('Dates (YYYY-MM-DD, inclusive) when send steps wait.'),
+      leaveWhenNoLongerMatching: z.boolean().optional().describe('Segment-triggered journeys: a person who leaves the segment exits at their next step.'),
+      suppressionListIds: z.array(id('list', 'create_list')).max(20).nullable().optional().describe('More suppression lists, read with suppressionListId.'),
+      suppressionSegmentIds: z.array(id('segment', 'list_segments')).max(20).nullable().optional().describe('More suppression segments, read with suppressionSegmentId.'),
     },
-    description: 'Changes an automation\'s triggers, entry policy, suppression list or segment and goal. Members of the suppression list or segment are skipped and exited before each step. It does not activate anything. Call get_automation first for the current values.',
+    description: 'Changes an automation\'s triggers, entry policy, suppression lists and segments, goal, and journey exits (and which replies count), send window, pause dates and leave-when-no-longer-matching. Members of a suppression list or segment are skipped and exited before each step. Exits and timing are checked before every send; the send gate still runs. It does not activate anything. Call get_automation first for the current values.',
     run: (ctx, { automationId, ...patch }) => auto.versions.updateAutomationSettings(ctx, automationId, patch as never),
   }),
   tool({
@@ -318,16 +329,21 @@ export const P3_TOOLS: ToolDef[] = [
   }),
   tool({
     name: 'enrol_in_automation', title: 'Enrol people in an automation', kind: 'write',
-    input: { automationId: id('Active automation', 'list_automations and activate_automation'), subjectIds },
-    description: 'Starts runs for chosen contacts (or deals, or accounts) in an Active automation. A person must confirm when the automation sends (send_email or sequence_enroll steps), or when the number of subjects is above AgentSendThreshold (see describe_marketing); then this returns a summary and a confirmation_token and nothing changes until it is confirmed. Subjects already in it are skipped with a reason; the send gate still blocks anyone unsubscribed or suppressed.',
+    input: {
+      automationId: id('Active automation', 'list_automations and activate_automation'), subjectIds: subjectIds.optional(),
+      listId: id('list', 'create_list').optional().describe('Contact automations: enrol the list\'s current members (at most 2,000; more is refused).'),
+      segmentId: id('segment', 'list_segments').optional().describe('Contact automations: enrol the segment\'s current members (at most 2,000; more is refused).'),
+    },
+    description: 'Starts runs for chosen contacts (or deals, or accounts) in an Active automation, or for the current members of a list or segment (at most 2,000 per call). A person must confirm when the automation sends (send_email or sequence_enroll steps), or when the number of people is above AgentSendThreshold (see describe_marketing); then this returns a summary and a confirmation_token and nothing changes until it is confirmed. Entry policy and suppression apply: subjects already in it are skipped with a reason; the send gate still blocks anyone unsubscribed or suppressed.',
     humanWhen: async (ctx, a) => {
       const { graph: g } = await automationWithGraph(ctx, a.automationId);
       if (stepTypes(g).some((t) => SENDS.has(t))) return true;
-      return uniq(a.subjectIds).length > Number((await mkt.settingsRow(ctx)).AgentSendThreshold ?? 0);
+      const ids = await auto.engine.enrolTargets(ctx, { automationId: a.automationId, subjectIds: uniq(a.subjectIds ?? []), listId: a.listId, segmentId: a.segmentId });
+      return ids.length > Number((await mkt.settingsRow(ctx)).AgentSendThreshold ?? 0);
     },
     prepare: async (ctx, a) => {
       const { a: row, graph: g, version } = await automationWithGraph(ctx, a.automationId);
-      const ids = uniq(a.subjectIds);
+      const ids = await auto.engine.enrolTargets(ctx, { automationId: a.automationId, subjectIds: uniq(a.subjectIds ?? []), listId: a.listId, segmentId: a.segmentId });
       const dry = await dryRun(ctx, (tx) => auto.engine.enrolManually(tx, { automationId: a.automationId, subjectIds: ids }));
       const skips: Record<string, number> = {};
       for (const s of dry.skipped) skips[s.reason] = (skips[s.reason] ?? 0) + 1;
@@ -337,7 +353,7 @@ export const P3_TOOLS: ToolDef[] = [
         note: 'Anyone unsubscribed or suppressed is blocked by the send gate at send time, whatever this summary says.',
       };
     },
-    run: (ctx, a) => auto.engine.enrolManually(ctx, { automationId: a.automationId, subjectIds: uniq(a.subjectIds) }),
+    run: (ctx, a) => auto.engine.enrolManually(ctx, { automationId: a.automationId, subjectIds: uniq(a.subjectIds ?? []), listId: a.listId, segmentId: a.segmentId }),
   }),
 
   // ── Human: a person must confirm ──────────────────────────────────────────────────────────────────

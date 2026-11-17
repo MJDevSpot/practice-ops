@@ -4,6 +4,7 @@ import { screenCtx } from '@/auth/session';
 import { EmptyState, PageHeader, StatusBadge } from '@/components/ui';
 import { has, records } from '@/services';
 import { NewEmailButton } from './new-email';
+import { NewFromTemplateButton } from './new-from-template';
 
 export const metadata = { title: 'Emails' };
 
@@ -11,9 +12,10 @@ export const metadata = { title: 'Emails' };
 export default async function EmailsPage() {
   const ctx = await screenCtx();
   if (!has(ctx, 'marketing.view')) notFound();
-  const [emails, versions] = await Promise.all([
+  const [emails, versions, templates] = await Promise.all([
     records.query(ctx, 'Email', { fields: ['Name', 'Kind', 'Class', 'Status', 'CurrentVersionId', 'LastModifiedDate'], where: [{ field: 'IsTemplate', value: false }], orderBy: [{ field: 'LastModifiedDate', dir: 'desc' }], limit: 200 }),
     records.query(ctx, 'EmailVersion', { fields: ['EmailId', 'VersionNumber', 'CreatedDate'], orderBy: [{ field: 'CreatedDate', dir: 'desc' }], limit: 1000 }),
+    records.query(ctx, 'Email', { fields: ['Name', 'Subject'], where: [{ field: 'IsTemplate', value: true }], orderBy: [{ field: 'Name' }], limit: 200 }),
   ]);
   const last = new Map<string, { n: number; at: string }>();
   for (const v of versions.records) {
@@ -23,11 +25,16 @@ export default async function EmailsPage() {
   return (
     <>
       <PageHeader eyebrow="Marketing" title="Emails" lead="Design an email, save a version, then send it from a broadcast or a sequence."
-        actions={has(ctx, 'marketing.edit') ? <NewEmailButton canOperational={has(ctx, 'marketing.configure')} /> : undefined} />
+        actions={has(ctx, 'marketing.edit') ? (
+          <div className="flex flex-wrap items-start gap-2">
+            <NewFromTemplateButton templates={templates.records.map((t) => ({ id: String(t.Id), name: String(t.Name), subject: String(t.Subject ?? '') }))} />
+            <NewEmailButton canOperational={has(ctx, 'marketing.configure')} />
+          </div>
+        ) : undefined} />
       {emails.records.length === 0 ? (
         <EmptyState title="No emails yet">Create one with New email. Designed emails use blocks; Plain emails look typed by hand.</EmptyState>
       ) : (
-        <table className="w-full text-left text-[14px]">
+        <div className="overflow-x-auto"><table className="w-full min-w-[480px] text-left text-[14px]">
           <thead><tr className="border-b border-rule text-[13px] text-ink-soft"><th className="py-2 pr-3">Name</th><th className="pr-3">Kind</th><th className="pr-3">Class</th><th className="pr-3">Status</th><th>Last version</th></tr></thead>
           <tbody>
             {emails.records.map((e) => {
@@ -43,7 +50,7 @@ export default async function EmailsPage() {
               );
             })}
           </tbody>
-        </table>
+        </table></div>
       )}
     </>
   );

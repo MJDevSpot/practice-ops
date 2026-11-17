@@ -94,7 +94,7 @@ export const P5_TOOLS: ToolDef[] = [
   }),
   tool({
     name: 'conversion_uploads', title: 'List conversion uploads', kind: 'read',
-    input: { accountId: id('ad account', 'list_ad_accounts').optional(), status: z.enum(['Pending', 'DryRun', 'Sent', 'Failed', 'Skipped']).optional(), limit: limit(MAX_AGENT_ROWS) },
+    input: { accountId: id('ad account', 'list_ad_accounts').optional(), status: z.enum(['Pending', 'Sending', 'DryRun', 'Sent', 'Failed', 'Skipped']).optional(), limit: limit(MAX_AGENT_ROWS) },
     description: `Offline conversion uploads, newest first: platform, deal, event (Won or Qualified), status, why it was skipped (NotMapped, NoConsent, NoIdentifier, OutsideWindow, Disabled), attempts and value in cents (only when the mapping sends value). No email, phone or click id is returned. This tool only reads: uploads are turned on and sent by a person on the Ads screen (${SCREEN}). Needs ads.view. ${UNTRUSTED}`,
     run: async (ctx, a) => {
       need(ctx, 'ads.view', 'view conversion uploads');

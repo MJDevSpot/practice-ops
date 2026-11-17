@@ -9,7 +9,7 @@ import type { Ctx } from '../../platform/context';
 import { invalid, notFound, OpsError } from '../../platform/errors';
 import { OBJECTS } from '../../platform/objects';
 import { loadRaw, update } from '../../platform/records';
-import { openTokens, provider, sealTokens } from './config';
+import { kindOf, openTokens, provider, sealTokens } from './config';
 import { ProviderAuthError } from './errors';
 import { CALENDAR_EVENTS_SCOPE } from './google';
 import type { MailboxProvider, Tokens } from './index';
@@ -26,6 +26,9 @@ const REQUEST_ID_MAX = 200;
 const EMAIL = /^[^\s@<>(),;:"[\]]+@[^\s@<>(),;:"[\]]+\.[^\s@<>(),;:"[\]]+$/;
 const cannotWrite = () => new OpsError('UNAVAILABLE', 'This mailbox cannot add events to its calendar.', 'Reconnect it in Settings and allow calendar access.');
 const notConnected = () => new OpsError('UNAVAILABLE', 'This mailbox is not connected.', 'Reconnect it in Settings.');
+/** Microsoft calendar is not built (P8.1, Q2): booking needs calendar write, which needs the owner's Azure app consent first. */
+const noMicrosoftCalendar = () =>
+  new OpsError('UNAVAILABLE', 'Calendar and bookings are not available for Microsoft 365 mailboxes yet.', 'Use a Google mailbox for booking pages.');
 
 /** True when a space-separated scope list contains calendar.events exactly (full calendar access also counts). */
 export function hasCalendarWriteScope(scopes: unknown): boolean {
@@ -47,9 +50,10 @@ export function canWriteCalendar(connection: Row): boolean {
 async function withConnection<T>(ctx: Ctx, connectionId: string, write: boolean, fn: (p: MailboxProvider, t: Tokens) => Promise<T>): Promise<T> {
   const row = await loadRaw(ctx, OBJECTS.MailboxConnection!, connectionId);
   if (!row) throw notFound('mailbox', connectionId);
+  if (kindOf(row.Provider) === 'Microsoft') throw noMicrosoftCalendar();
   if (write ? !canWriteCalendar(row) : row.Status !== 'Connected') throw write ? cannotWrite() : notConnected();
   if (!row.TokenCiphertext) throw notConnected();
-  const p = provider();
+  const p = provider('Google');
   const save = (values: Row) => update(ctx, 'MailboxConnection', connectionId, values, { system: true });
   try {
     let tokens = openTokens(row.TokenCiphertext as string);

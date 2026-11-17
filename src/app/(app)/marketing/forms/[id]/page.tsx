@@ -10,9 +10,9 @@ import { PageHeader } from '@/components/ui';
 import type { FormField } from '@/marketing/p3-types';
 import { has, OpsError } from '@/services';
 import {
-  addAssetActionAction, archiveFormAction, publishFormAction, saveFieldsAction, saveSettingsAction, submissionsAction,
+  addAssetActionAction, archiveFormAction, publishFormAction, saveFieldsAction, saveSettingsAction, startJourneyAction, submissionsAction,
 } from '../actions';
-import { assetActionsFor, builderOptions, embedFor, formFor, submissionsFor } from '../ops';
+import { assetActionsFor, builderOptions, embedFor, formFor, journeysForFormFor, submissionsFor } from '../ops';
 
 export const metadata = { title: 'Form' };
 
@@ -23,8 +23,9 @@ export default async function FormPage({ params }: { params: Promise<{ id: strin
   let form;
   try { form = await formFor(ctx, id); } catch (e) { if (e instanceof OpsError && e.code === 'NOT_FOUND') notFound(); throw e; }
   const canEdit = has(ctx, 'marketing.edit');
-  const [options, embed, subs, actions] = await Promise.all([
+  const [options, embed, subs, journeys, actions] = await Promise.all([
     builderOptions(ctx), embedFor(ctx, id), submissionsFor(ctx, id, {}),
+    has(ctx, 'automation.view') ? journeysForFormFor(ctx, id).catch(() => []) : Promise.resolve([]),
     has(ctx, 'automation.view') ? assetActionsFor(ctx, id) : Promise.resolve([]),
   ]);
   const fields = (form.Fields as FormField[]) ?? [];
@@ -42,7 +43,8 @@ export default async function FormPage({ params }: { params: Promise<{ id: strin
       />
       <SettingsPanel
         form={form} hasConsentField={fields.some((f) => f.type === 'consent')} canEdit={canEdit} options={options}
-        save={saveSettingsAction.bind(null, id)} publish={publishFormAction.bind(null, id)} archive={archiveFormAction.bind(null, id)}
+        journeys={journeys.map((j) => ({ id: String(j.Id), name: String(j.Name), status: String(j.Status) }))} canStartJourney={has(ctx, 'automation.edit') && canEdit}
+        startJourney={startJourneyAction.bind(null, id)} save={saveSettingsAction.bind(null, id)} publish={publishFormAction.bind(null, id)} archive={archiveFormAction.bind(null, id)}
       />
       <EmbedPanel script={embed.script} iframe={embed.iframe} hostedUrl={embed.hostedUrl} live={form.Status === 'Live'} baseMissing={embed.baseMissing} />
       <SubmissionsTable initial={subs} load={submissionsAction.bind(null, id)} />

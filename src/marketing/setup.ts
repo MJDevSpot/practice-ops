@@ -9,6 +9,7 @@ import { systemCtx } from '../platform/jobs';
 import { OpsError } from '../platform/errors';
 import { OBJECTS } from '../platform/objects';
 import { create, loadRaw } from '../platform/records';
+import './segment-watch'; // P8.4: registers the record-change listener and its refresh job
 
 const DEFAULTS_DONE = 'mkt.defaultsSeeded';
 const P3_DEFAULTS_DONE = 'p3.defaultsSeeded';

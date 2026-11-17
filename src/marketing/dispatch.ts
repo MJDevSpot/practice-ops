@@ -28,7 +28,7 @@ import { loadRaw } from '../platform/records';
 import { checkAutoPause, refreshCounters, settleBroadcasts } from './broadcast';
 import { noteCampaignActivity } from './campaigns';
 import { evaluate } from './gate';
-import { mergeForRecipient } from './merge';
+import { loadRawMany, mergeBatch, mergeInBatch, prefetchRecipients } from './merge';
 import type { OutboundText } from './p4-types';
 import { recordTextConsent, suppressNumber } from './sms-consent';
 import { renderText } from './sms-content';
@@ -118,25 +118,36 @@ async function gateAndMark(ctx: Ctx, due: Claimed[], res: Result, touched: Set<s
   }));
   const ds = await evaluate(ctx, inputs);
   const go: { send: Claimed; ticket: GateTicket }[] = [];
+  // Sends with the same outcome patch are written in one statement (a deferred batch shares its retry time and reason).
+  const patches = new Map<string, { patch: Row; ids: string[] }>();
+  const write = (id: string, patch: Row) => {
+    const key = JSON.stringify(patch);
+    (patches.get(key) ?? patches.set(key, { patch, ids: [] }).get(key)!).ids.push(id);
+  };
   for (let i = 0; i < due.length; i++) {
     const s = due[i]!;
     const d = ds[i]!;
     if (s.broadcast_id) touched.add(s.broadcast_id);
     if (d.outcome === 'block') {
-      await ledger.update(ctx, 'Send', [s.id], { Status: 'Blocked', BlockReason: d.reason, BlockDetail: d.detail.slice(0, 1000) });
+      write(s.id, { Status: 'Blocked', BlockReason: d.reason, BlockDetail: d.detail.slice(0, 1000) });
       res.blocked += 1;
     } else if (d.outcome === 'defer') {
-      await ledger.update(ctx, 'Send', [s.id], { Status: 'Queued', ScheduledFor: d.retryAt.toISOString(), DeferReason: d.reason });
+      write(s.id, { Status: 'Queued', ScheduledFor: d.retryAt.toISOString(), DeferReason: d.reason });
       res.deferred += 1;
     } else {
       go.push({ send: s, ticket: d.ticket });
     }
   }
+  for (const { patch, ids } of patches.values()) await ledger.update(ctx, 'Send', ids, patch);
   await ledger.update(ctx, 'Send', go.map((g) => g.send.id), { Status: 'Sending', SendingAt: ctx.now.toISOString() });
   return go;
 }
 
-/** Merge and deliver each claimed send (already committed as Sending), then record the outcome. */
+/**
+ * Merge and deliver each claimed send (already committed as Sending), then record the outcome. One run loads its
+ * contacts, journey senders, accounts and open deals in one query each and memoises the sender's grants, the links
+ * base and shared rows (6.LF2); a failed batch load falls back to loading per send, so outcomes never change.
+ */
 async function deliverAll(ctx: Ctx, claimed: { send: Claimed; ticket: GateTicket }[], res: Result, touched: Set<string>): Promise<void> {
   if (!claimed.length) return;
   const channel = emailChannel();
@@ -148,12 +159,27 @@ async function deliverAll(ctx: Ctx, claimed: { send: Claimed; ticket: GateTicket
     return cache.get(k)!;
   };
   const sentBy = new Map<string, string[]>(); // campaign → contacts
+  const journeyCampaign = new Map<string, string | null>(); // run → its automation's campaign
+  const batch = mergeBatch();
 
+  // The run's contacts and journey senders, one query each.
+  const contacts = await loadRawMany(ctx, OBJECTS.Contact!, claimed.map((c) => c.send.contact_id), { unscoped: true }).catch(() => null);
+  const runIds = [...new Set(claimed.map((c) => (c.send.origin === 'Journey' ? c.send.automation_run_id : null)).filter((x): x is string => !!x))];
+  const journeys = new Map<string, { who: string | null; campaign: string | null }>();
+  if (runIds.length) {
+    const found = await rows<{ id: string; who: string | null; campaign: string | null }>(ctx.db, sql`select r."id", coalesce(a."owner_id", a."activated_by_id") as "who",
+      a."campaign_id" as "campaign" from "automation_run" r join "automation" a on a."id" = r."automation_id"
+      where r."id" in (select jsonb_array_elements_text(${JSON.stringify(runIds)}::jsonb))`).catch(() => null);
+    for (const r of found ?? []) journeys.set(r.id, { who: r.who, campaign: r.campaign });
+  }
+
+  // What each send needs to merge; a send whose inputs cannot be loaded is refused, as before.
+  type Ready = { send: Claimed; ticket: GateTicket; input: { version: Row; send: Row; contact: Row; sender: Row; variant?: { subject?: string; fromName?: string } } };
+  const ready: (Ready | { send: Claimed; error: unknown })[] = [];
   for (const { send: s, ticket } of claimed) {
-    let msg;
     try {
       const version = await load('EmailVersion', s.email_version_id);
-      const contact = await loadRaw(ctx, OBJECTS.Contact!, s.contact_id, { unscoped: true });
+      const contact = contacts ? contacts.get(s.contact_id) ?? null : await loadRaw(ctx, OBJECTS.Contact!, s.contact_id, { unscoped: true });
       if (!version || !contact) throw new OpsError('NOT_FOUND', 'The email version or the contact for this send no longer exists.');
       let senderId: unknown = ctx.actor.userId;
       let variant: { subject?: string; fromName?: string } | undefined;
@@ -164,12 +190,39 @@ async function deliverAll(ctx: Ctx, claimed: { send: Claimed; ticket: GateTicket
         if (v) variant = { ...(v.subject ? { subject: v.subject } : {}), ...(v.fromName ? { fromName: v.fromName } : {}) };
       } else if (s.origin === 'Journey' && s.automation_run_id) {
         // Journey sends go out as the automation's owner, else the person who activated it.
-        const [a] = await rows<{ who: string | null }>(ctx.db, sql`select coalesce(a."owner_id", a."activated_by_id") as "who"
-          from "automation_run" r join "automation" a on a."id" = r."automation_id" where r."id" = ${s.automation_run_id}`);
+        let a = journeys.get(s.automation_run_id);
+        if (!a) {
+          [a] = await rows<{ who: string | null; campaign: string | null }>(ctx.db, sql`select coalesce(a."owner_id", a."activated_by_id") as "who",
+            a."campaign_id" as "campaign" from "automation_run" r join "automation" a on a."id" = r."automation_id" where r."id" = ${s.automation_run_id}`);
+        }
         senderId = a?.who ?? senderId;
+        journeyCampaign.set(s.automation_run_id, a?.campaign ?? null);
       }
       const sender = (await load('User', senderId)) ?? { Id: ctx.actor.userId, Name: ctx.actor.name, Email: ctx.actor.email };
-      msg = await mergeForRecipient(ctx, { version, send: sendRow(s), contact, sender, ...(variant ? { variant } : {}) });
+      ready.push({ send: s, ticket, input: { version, send: sendRow(s), contact, sender, ...(variant ? { variant } : {}) } });
+    } catch (e) {
+      ready.push({ send: s, error: e });
+    }
+  }
+  // Accounts and open deals for the whole run, per sender, and audience facts per version with content rules (#35).
+  // On failure each send loads its own (the unbatched path).
+  const ok = ready.filter((r): r is Ready => 'input' in r);
+  await prefetchRecipients(ctx, batch, ok.map((r) => ({ contact: r.input.contact, sender: r.input.sender, version: r.input.version }))).catch(() => {
+    batch.accounts.clear();
+    batch.deals.clear();
+  });
+
+  for (const r of ready) {
+    const s = r.send;
+    if ('error' in r) {
+      await refused(ctx, s, r.error);
+      res.failed += 1;
+      continue;
+    }
+    const ticket = r.ticket;
+    let msg;
+    try {
+      msg = await mergeInBatch(ctx, batch, r.input);
     } catch (e) {
       await refused(ctx, s, e);
       res.failed += 1;
@@ -196,10 +249,13 @@ async function deliverAll(ctx: Ctx, claimed: { send: Claimed; ticket: GateTicket
     if (s.broadcast_id) {
       touched.add(s.broadcast_id);
       const b = await load('Broadcast', s.broadcast_id);
-      if (typeof b?.CampaignId === 'string') sentBy.set(b.CampaignId, [...(sentBy.get(b.CampaignId) ?? []), s.contact_id]);
+      if (typeof b?.CampaignId === 'string') (sentBy.get(b.CampaignId) ?? sentBy.set(b.CampaignId, []).get(b.CampaignId)!).push(s.contact_id);
+    } else if (s.origin === 'Journey' && s.automation_run_id) {
+      const campaignId = journeyCampaign.get(s.automation_run_id);
+      if (campaignId) (sentBy.get(campaignId) ?? sentBy.set(campaignId, []).get(campaignId)!).push(s.contact_id);
     }
   }
-  for (const [campaignId, contactIds] of sentBy) await noteCampaignActivity(ctx, { campaignId, contactIds, status: 'Sent' });
+  for (const [campaignId, contactIds] of sentBy) await noteCampaignActivity(ctx, { campaignId, contactIds, status: 'Sent', source: 'Send' });
 }
 
 /** Not accepted by the provider (or not mergeable): re-queue with the retry count in BlockDetail, Failed after 3 retries. */

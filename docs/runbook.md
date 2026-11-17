@@ -5,7 +5,7 @@ How to ship, undo, restore and diagnose the production app at `ops.example.com` 
 ## How a deploy works
 
 1. Every change goes in through a pull request against `main`. Nobody pushes to `main` directly.
-2. GitHub Actions runs the required `check` job (`.github/workflows/ci.yml`): install, typecheck, lint, tests, `next build`.
+2. GitHub Actions runs `.github/workflows/ci.yml`: a `static` job (typecheck, lint, `next build`) and the tests in four shards. The required `check` job passes only when all of them do.
    A red `check` blocks the merge.
 3. Merging to `main` makes Vercel build Production. The build command is `npm run vercel-build`, which runs
    `scripts/migrate.mts` (apply pending migrations and first-run setup to `DATABASE_URL`) and then `next build`.
@@ -35,12 +35,39 @@ If a migration ever removes or renames something, say so in its pull request and
 ## Restore the database to a point in time (Neon)
 
 1. In the Neon console, open the project, Branches, the production branch, "Restore" (or "Create branch" from a
-   past point in time if you only want to look first). Choose a time just before the damage; the history window
-   depends on the Neon plan.
+   past point in time if you only want to look first). Choose a time just before the damage. History on this project
+   is only 6 hours: damage found later than that cannot be restored this way (a longer window or scheduled snapshots
+   is an owner decision).
 2. Prefer restoring into a new branch, check it (the deep health check against it, a few screens), then point
    `DATABASE_URL` in Vercel Production at it, or restore the production branch in place once you are sure.
 3. Redeploy (or promote the current deployment again) so every function opens connections to the restored data.
 4. Anything written after the restore point is gone, including audit events. Note the time window in the incident notes.
+
+### Restore drill (run without touching production)
+
+The history window on the `practice-ops` Neon project is 6 hours (`history_retention_seconds` 21600), so a restore must
+start within 6 hours of the damage. Practise it with a drill; results go in `docs/build/reports/restore-drill.md`.
+
+1. Note the start time. In the Neon console: project `practice-ops`, Branches, "Create branch", parent = the production
+   (default) branch, "Point in time" = one hour ago, Auto-delete on (1 day). Name it `drill-restore-<yyyymmdd>`.
+   Record the branch id.
+2. When the branch shows Ready, note the time ("time to usable" = this minus step 1).
+3. On the branch, in the SQL editor, run only aggregate checks (never print rows):
+   - `select 1`
+   - migrations: `select count(*) from "_migration"` and
+     `select string_agg("id", ',' order by "id") from "_migration"`; every id in `MIGRATIONS` of `src/db/client.ts` on
+     `main` must be present (this is what `/api/health?deep=1` checks).
+   - row counts of five key tables on the branch and on production at the same moment:
+     `select (select count(*) from "contact"), (select count(*) from "deal"), (select count(*) from "send"),
+     (select count(*) from "audit_event"), (select count(*) from "time_entry")`. Production may be ahead by what was
+     written in the last hour; the branch must not exceed it.
+4. Optional, closer to a real restore: run the app locally against the branch (`DATABASE_URL` set only in the shell
+   for that one command, never written to a file) and open `/api/health?deep=1` and three screens.
+5. Auto-delete removes the branch; otherwise delete only the one whose id you recorded. Production is never
+   repointed in a drill. A useful extra check: production rows of an append-only table created on or before the
+   restore point equal the branch count (proves the branch is the stated point in time).
+6. Record in the report: start time, restore point, time to usable, migration check result, the five counts (numbers
+   only), deviations from these steps. Never paste a connection string or any row content.
 
 ## Reopen a closed period
 

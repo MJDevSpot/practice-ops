@@ -4,6 +4,7 @@ import { MKT_OBJECTS } from '../marketing/objects';
 import { P3_OBJECTS } from '../marketing/p3-objects';
 import { P4_OBJECTS } from '../marketing/p4-objects';
 import { P5_OBJECTS } from '../marketing/ads-objects';
+import { P6_OBJECTS } from '../ops/p6-objects';
 import { defineObject, f, type ObjectDef } from './fields';
 
 const req = { required: true } as const;
@@ -49,6 +50,7 @@ const defs: ObjectDef[] = [
       PreferredContactMethod: f.pick(['Email', 'Phone', 'Text']), Description: f.long(),
       LifecycleStage: f.pick(LIFECYCLE_STAGES, { default: 'Lead' }), Source: f.pick(), TimeZone: f.text(), LinkedInUrl: f.url(),
       ImportKey: f.text(), MergedIntoId: f.ref('Contact', { computed: true, label: 'Merged into' }),
+      ReferredByContactId: f.ref('Contact', { label: 'Referred by' }),
       SendsSinceEngagement: f.int({ computed: true, default: 0, help: 'Delivered marketing sends since the last human open or click.' }),
       LastEngagedAt: f.datetime({ computed: true }),
       FitScore: f.int({ computed: true, help: 'Fit points in the default scoring model.' }),
@@ -540,6 +542,7 @@ const defs: ObjectDef[] = [
   ...AUTO_OBJECTS,
   ...P4_OBJECTS,
   ...P5_OBJECTS,
+  ...P6_OBJECTS,
 ];
 
 export const OBJECTS: Record<string, ObjectDef> = Object.fromEntries(defs.map((d) => [d.name, d]));

@@ -45,7 +45,7 @@ function SettingsCard({ account, canEdit, confirmTexts, save }: {
 
   return (
     <Card className="mb-4 p-4">
-      <h3 className="mb-3 text-[17px] font-semibold text-ink">{text(account.Platform)}: {text(account.Name)}</h3>
+      <h2 className="mb-3 text-[17px] font-semibold text-ink">{text(account.Platform)}: {text(account.Name)}</h2>
       <div className="mb-4 flex flex-wrap gap-6">
         <label className="flex items-center gap-2 text-[15px]"><input type="checkbox" disabled={!canEdit} checked={enabled} onChange={(e) => setEnabled(e.target.checked)} /> Enabled</label>
         <label className="flex items-center gap-2 text-[15px]"><input type="checkbox" disabled={!canEdit} checked={dryRun} onChange={(e) => setDryRun(e.target.checked)} /> Dry run (build and preview, send nothing)</label>
@@ -88,7 +88,7 @@ export function ConversionsPanel({ accounts, uploads, canEdit, canSend, confirmT
       <Card className="overflow-x-auto">
         {uploads.length === 0 ? <EmptyState title="No conversion uploads yet">A won or qualified deal creates one for each account that maps the event.</EmptyState> : (
           <table className="w-full">
-            <thead><tr><th className="th">When</th><th className="th">Account</th><th className="th">Event</th><th className="th">Status</th><th className="th">Why</th><th className="th text-right">Value</th><th className="th" /></tr></thead>
+            <thead><tr><th className="th">When</th><th className="th">Account</th><th className="th">Event</th><th className="th">Status</th><th className="th">Why</th><th className="th text-right">Value</th><th className="th"><span className="sr-only">Actions</span></th></tr></thead>
             <tbody>
               {uploads.map((u) => {
                 const id = text(u.Id);
@@ -102,7 +102,7 @@ export function ConversionsPanel({ accounts, uploads, canEdit, canSend, confirmT
                     <td className="td">{text(u.SkipReason) || text(u.Error)}</td>
                     <td className="td num text-right">{u.Value === null || u.Value === undefined ? 'Not sent' : dollars(u.Value)}</td>
                     <td className="td text-right">
-                      {retry && <Button size="sm" disabled={pending} onClick={() => setSending(id)}>Send now</Button>}
+                      {retry && <Button size="sm" aria-label={`Send now: ${text(u.Event)} upload to ${text(u.Platform)}`} disabled={pending} onClick={() => setSending(id)}>Send now</Button>}
                       {sending === id && (
                         <ConfirmBox title="Send this conversion now?" busy={pending}
                           lines={[`It will be reported to ${text(u.Platform)} now. Outside production this is a dry run and nothing leaves.`]}

@@ -29,8 +29,10 @@ export interface EnqueueOpts {
   /** Default: now. */
   runAt?: Date | string;
   /**
-   * While any job row holds this key (any status, including Done and Dead, until pruned), a second enqueue is a
-   * no-op that returns the existing Id with deduped: true. Matches the unique index on DedupeKey.
+   * While a job row of the same kind holds this key (any status, including Done and Dead, until pruned), a second
+   * enqueue is a no-op that returns the existing Id with deduped: true. Matches the unique index on (Kind, DedupeKey)
+   * (migration 0160_p6_3_jobs; the old global index was dropped by 0170_mu_1_job_dedupe_drop), so another kind may
+   * use the same key.
    */
   dedupeKey?: string;
   /** Default 5. */
@@ -84,10 +86,12 @@ export async function enqueue(ctx: Ctx, kind: string, payload: unknown, opts?: E
       "kind", "payload", "run_at", "attempts", "max_attempts", "status", "dedupe_key", "actor_user_id")
     values (${newId('job')}, ${kind}, ${uid}, ${now}::timestamptz, ${uid}, ${now}::timestamptz, ${uid}, ${now}::timestamptz, false,
       ${kind}, ${JSON.stringify(payload ?? null)}::jsonb, ${runAt}::timestamptz, 0, ${opts?.maxAttempts ?? 5}, 'Queued', ${key}, ${uid})
-    on conflict ("dedupe_key") where not "is_deleted" do nothing
+    on conflict do nothing
     returning "id"`);
   if (ins[0]) return { id: ins[0].id, deduped: false };
-  const [existing] = await rows<{ id: string }>(ctx.db, sql`select "id" from "job" where "dedupe_key" = ${key} and not "is_deleted"`);
+  // The conflict is on the (kind, dedupe_key) unique index, so the holder is the same kind.
+  const [existing] = await rows<{ id: string }>(ctx.db, sql`
+    select "id" from "job" where "kind" = ${kind} and "dedupe_key" = ${key} and not "is_deleted" limit 1`);
   return { id: existing!.id, deduped: true };
 }
 

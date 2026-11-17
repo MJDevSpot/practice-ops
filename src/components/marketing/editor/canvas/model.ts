@@ -147,3 +147,20 @@ export const plainBodyOf = (doc: BlockDocument): string => {
   const id = doc.root.find((r) => doc.blocks[r]?.type === 'text');
   return id ? String(doc.blocks[id]!.props.html ?? '') : '';
 };
+
+/**
+ * The block `id` and every block inside its columns, as `{ root, blocks }` for "Save selection as section".
+ * Returns null when the id is not in the document.
+ */
+export function extractSelection(doc: BlockDocument, id: string): { root: string[]; blocks: Record<string, Block> } | null {
+  if (!doc.blocks[id]) return null;
+  const blocks: Record<string, Block> = {};
+  const visit = (bid: string, depth: number): void => {
+    const b = doc.blocks[bid];
+    if (!b || blocks[bid] || depth > 4) return;
+    blocks[bid] = structuredClone(b);
+    for (const col of b.columns ?? []) for (const c of col) visit(c, depth + 1);
+  };
+  visit(id, 0);
+  return { root: [id], blocks };
+}

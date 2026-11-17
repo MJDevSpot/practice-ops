@@ -66,13 +66,14 @@ function sameText(a: string, b: string): boolean {
   const x = Buffer.from(a, 'utf8'), y = Buffer.from(b, 'utf8');
   return x.length === y.length && timingSafeEqual(x, y);
 }
-/** The token and account a webhook must match: Twilio's when MKT_SMS_PROVIDER=twilio, else the fake's (never in production). */
+/** The token and account a webhook must match: Twilio's when MKT_SMS_PROVIDER=twilio, else the fake's, which is trusted only
+ *  under NODE_ENV=test or VITEST (its token is public, so no deployed environment ever accepts it). */
 function credentials(): { token: string; account: string } | null {
   if (process.env.MKT_SMS_PROVIDER === 'twilio') {
     const token = process.env.TWILIO_AUTH_TOKEN?.trim(), account = process.env.TWILIO_ACCOUNT_SID?.trim();
     return token && account ? { token, account } : null;
   }
-  if (process.env.VERCEL_ENV === 'production') return null; // the fake's token is public: never trust it in production
+  if (process.env.NODE_ENV !== 'test' && !process.env.VITEST) return null;
   return { token: FAKE_TWILIO_AUTH_TOKEN, account: FAKE_TWILIO_ACCOUNT_SID };
 }
 /** String parameters only; anything else Twilio never sends is dropped before signing. */
@@ -197,7 +198,7 @@ export async function receiveInbound(db: Db, req: { url: string; params: Record<
     }
     await markTextReplied(tx, from, now);
     if (!contactId) return;
-    await onCrmSignal(tx, { kind: 'reply', contactIds: [contactId], at: now });
+    await onCrmSignal(tx, { kind: 'reply', channel: 'text', contactIds: [contactId], at: now });
     await emitSignal(tx, {
       kind: 'event.received', subjectType: 'Contact', subjectId: contactId, contactId,
       payload: { type: 'TextReply', body: cut(body, SIGNAL_BODY_MAX), inboundTextId: id },

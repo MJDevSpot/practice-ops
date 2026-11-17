@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useId } from 'react';
+import { useEffect, useId, useRef } from 'react';
 import { Button } from '@/components/ui';
 
 /** A modal confirm. Escape and the Cancel button close it; the confirm button is Signal Gold only when the choice is a human decision. */
@@ -9,6 +9,8 @@ export function ConfirmDialog({ title, children, confirmLabel, onConfirm, onCanc
   pending?: boolean; disabled?: boolean; tone?: 'decision' | 'danger' | 'primary';
 }) {
   const id = useId();
+  const box = useRef<HTMLDivElement>(null);
+  useEffect(() => { box.current?.focus(); }, []);
   useEffect(() => {
     const key = (e: KeyboardEvent) => { if (e.key === 'Escape' && !pending) onCancel(); };
     window.addEventListener('keydown', key);
@@ -16,7 +18,7 @@ export function ConfirmDialog({ title, children, confirmLabel, onConfirm, onCanc
   }, [onCancel, pending]);
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-ink/40 p-4" onClick={() => { if (!pending) onCancel(); }}>
-      <div role="dialog" aria-modal="true" aria-labelledby={id} className="w-full max-w-lg rounded-xl border border-rule bg-surface p-6 shadow-card" onClick={(e) => e.stopPropagation()}>
+      <div ref={box} tabIndex={-1} role="dialog" aria-modal="true" aria-labelledby={id} className="max-h-[90dvh] w-full max-w-lg overflow-y-auto rounded-xl outline-none border border-rule bg-surface p-6 shadow-card" onClick={(e) => e.stopPropagation()}>
         <h2 id={id} className="text-[20px] text-ink">{title}</h2>
         <div className="mt-3 space-y-3 text-[15px] text-ink">{children}</div>
         <div className="mt-6 flex justify-end gap-2">

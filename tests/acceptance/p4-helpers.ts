@@ -31,6 +31,7 @@ import type { Ctx } from '../../src/platform/context';
 import { create, update } from '../../src/platform/records';
 import { LINKS, hostedSubmit, restoreP3Env, setP3Env } from './p3-helpers';
 import { MARKETING_TABLES, restoreEnv, setEnv, setup, SYS, type Kit } from './kit';
+import { seedSendingMailbox } from '../helpers';
 
 /** The sandbox mobile every text goes to outside production (Morgan's own number in preview). */
 export const SANDBOX_PHONE = '+15125559876';
@@ -124,9 +125,15 @@ export async function sendTextBroadcast(ctx: Ctx, contactIds: string[], template
   return id;
 }
 
-/** An Active marketing sequence whose first step is an AutoText. */
+/**
+ * An Active sequence whose first step is an AutoText. #42: new marketing sequences are retired, so this is a sales sequence
+ * (pace 0) sent from the caller's own mailbox, seeded once; the text consent and STOP rules it proves are the same.
+ */
 export async function textSequence(ctx: Ctx, templateId: string): Promise<string> {
-  const seq = (await createSequence(ctx, { name: `Text nurture ${++n}`, kind: 'Marketing' })).Id as string;
+  const [own] = await rows(ctx.db, sql`select 1 from "mailbox_connection" where "user_id" = ${ctx.actor.userId} and "status" = 'Connected' and not "is_deleted" limit 1`);
+  if (!own) await seedSendingMailbox(ctx, `texts-${ctx.actor.userId}@example.test`);
+  const seq = (await createSequence(ctx, { name: `Text outreach ${++n}`, kind: 'Sales' })).Id as string;
+  await update(ctx, 'Sequence', seq, { PaceMinutes: 0 }, SYS);
   await saveStep(ctx, seq, { stepNumber: 1, type: 'AutoText', delayMinutes: 0, textTemplateId: templateId });
   await activateSequence(ctx, seq);
   return seq;

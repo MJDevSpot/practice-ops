@@ -64,7 +64,7 @@ export function ConsentLookup({ initialPhone, initialContactId, canLift, lookup,
             <Card className="overflow-x-auto">
               {result.suppressions.length === 0 ? <EmptyState title="No holds">Texts can go to this number if the person has agreed.</EmptyState> : (
                 <table className="w-full">
-                  <thead><tr><th className="th">Reason</th><th className="th">Note</th><th className="th">Since</th><th className="th" /></tr></thead>
+                  <thead><tr><th className="th">Reason</th><th className="th">Note</th><th className="th">Since</th><th className="th"><span className="sr-only">Actions</span></th></tr></thead>
                   <tbody>
                     {result.suppressions.map((s) => {
                       const reason = String(s.Reason);

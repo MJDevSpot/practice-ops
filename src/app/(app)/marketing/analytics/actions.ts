@@ -3,7 +3,7 @@
 import { revalidatePath } from 'next/cache';
 import { screenCtx } from '@/auth/session';
 import type { ReportSpec } from '@/marketing/reports-types';
-import { OpsError, type Ctx } from '@/services';
+import { OpsError, rateLimit, type Ctx } from '@/services';
 import {
   deleteDashboardFor, deleteReportFor, runDashboardFor, runReportFor, runSpecFor, saveDashboardFor, saveReportFor,
 } from './ops';
@@ -23,8 +23,14 @@ async function run<T>(fn: (ctx: Ctx) => Promise<T>, refresh = false): Promise<Re
   }
 }
 
+/** Spec runs from the builder: at most 60 a minute per user (SR-18). A broken limiter fails open and is logged. */
+async function limitRuns(ctx: Ctx): Promise<void> {
+  const r = await rateLimit.hit(ctx.db, `report:${ctx.actor.userId}`, 60, 60).catch((e) => { console.error('[report rate-limit]', e instanceof Error ? e.name : 'error'); return null; });
+  if (r && !r.allowed) throw new OpsError('RATE_LIMITED', 'Too many report runs in the last minute.', 'Wait a minute and try again.');
+}
+
 export async function runSpecAction(spec: ReportSpec) {
-  return run((c) => runSpecFor(c, spec));
+  return run(async (c) => { await limitRuns(c); return runSpecFor(c, spec); });
 }
 export async function saveReportAction(input: { id?: string; name: string; spec: ReportSpec; visualization?: string; shared?: boolean }) {
   return run((c) => saveReportFor(c, input), true);

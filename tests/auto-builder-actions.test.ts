@@ -38,7 +38,7 @@ beforeAll(async () => {
   w = await world(NOW.toISOString());
   owner = w.owner;
   editor = await userWith('Edie', ['automation.view', 'automation.edit']);
-  viewer = await userWith('Vera', ['automation.view']);
+  viewer = await userWith('Vera', ['automation.view', 'crm.view']); // SR-10: explaining a run needs read access to its subject
 });
 
 describe('create', () => {

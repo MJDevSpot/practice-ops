@@ -17,7 +17,7 @@ import { tick as runJobs } from '../src/platform/jobs';
 import * as ledger from '../src/platform/ledger';
 import { create, update } from '../src/platform/records';
 import { grantPermission } from '../src/domain/access';
-import { addUser, world, type World } from './helpers';
+import { addUser, seedLegacyMarketingSequence, world, type LegacyStep, type World } from './helpers';
 
 const NOW = new Date('2026-11-12T15:00:00Z'); // Thursday 09:00 in Chicago
 const MIN = 60_000;
@@ -45,7 +45,8 @@ const tokens = (): Tokens => ({
   expiresAt: '2030-01-01T00:00:00.000Z', scope: SEND_SCOPE,
 });
 interface SentMail { id: string; threadId: string; to: string; subject: string; inReplyTo: string | null; text: string; mailbox: string }
-const gm = { email: 'seller@acme-sales.test', clock: NOW, mail: [] as MailMessage[], sent: [] as SentMail[], lists: 0 };
+/** `crash` (P8.6, the at-most-once tests): when it returns true, Gmail accepts the message and the connection then fails. */
+const gm = { email: 'seller@acme-sales.test', clock: NOW, mail: [] as MailMessage[], sent: [] as SentMail[], lists: 0, crash: null as null | (() => boolean) };
 function headersOf(raw: string): { headers: Record<string, string>; body: string } {
   const text = Buffer.from(raw, 'base64url').toString('utf8');
   const cut = text.indexOf('\r\n\r\n');
@@ -92,6 +93,7 @@ const gmail: MailboxProvider = {
     gm.sent.push({ id, threadId: thread, to, subject, inReplyTo: headers['in-reply-to'] ?? null, text: plainOf(raw), mailbox: from });
     // Gmail lists the sent message in the mailbox, with the recipient as the original address (the sandbox only rewrote the copy we see).
     gm.mail.push({ id, threadId: thread, messageId: `<CAF${hex(24)}@mail.gmail.com>`, labels: ['SENT'], from, to: [to], cc: [], subject, snippet: '', date: gm.clock.toISOString() });
+    if (gm.crash?.()) throw new Error('socket hang up (after the provider accepted)');
     return { id, threadId: thread };
   },
   async getBody() { return null; },
@@ -123,12 +125,18 @@ async function contact(extra: Row = {}): Promise<{ id: string; email: string }> 
   return { id: c.Id as string, email };
 }
 async function sequence(name: string, kind: 'Marketing' | 'Sales', steps: StepInput[], extra: Row = {}): Promise<string> {
-  const s = await createSequence(ctx, { name, kind, ...(kind === 'Marketing' ? { subscriptionTypeId: ids.news } : {}) });
+  // #42 (Q1): Marketing sequences can no longer be created; one from before the phase is seeded as the database holds it.
+  if (kind === 'Marketing') return (await legacy(name, steps, [], NOW, extra)).sequenceId;
+  const s = await createSequence(ctx, { name, kind });
   for (const st of steps) await saveStep(ctx, s.Id as string, st);
   if (Object.keys(extra).length) await update(ctx, 'Sequence', s.Id as string, extra, SYS);
   await activateSequence(ctx, s.Id as string);
   return s.Id as string;
 }
+/** #42 (Q1, leave to finish): a Marketing sequence from before Phase 7 with these contacts already in it, enrolled at `now`. */
+const legacy = (name: string, steps: StepInput[], contactIds: string[], now: Date, extra: Row = {}) => seedLegacyMarketingSequence(ctx, {
+  name, steps: steps as LegacyStep[], subscriptionTypeId: ids.news, extra, enrolments: contactIds.map((contactId) => ({ contactId, enrolledAt: now })) });
+const retiredCode = (p: Promise<unknown>) => p.then(() => 'OK', (e) => (e.details?.code as string | undefined) ?? e.code ?? String(e));
 const auto = (stepNumber: number, delayMinutes: number, body: string, subject?: string): StepInput =>
   ({ stepNumber, type: 'AutoEmail', delayMinutes, body, ...(subject ? { subject } : {}) });
 const tick = (t: Date) => tickSequences({ ...ctx, now: t }, { now: t });
@@ -216,25 +224,31 @@ describe('permissions and editing', () => {
 
 describe('enrolment', () => {
   it('a second enrolment in the same kind is skipped already_in_sequence; Marketing then Sales is allowed', async () => {
-    const m1 = await sequence('Nurture A', 'Marketing', [{ stepNumber: 1, type: 'AutoEmail', delayMinutes: 0, emailId: ids.email }]);
+    const c = await contact();
+    // #42 (Q1): the Marketing enrolment is a legacy one; a new Marketing enrolment is refused outright (no longer already_in_sequence).
+    const m1 = (await legacy('Nurture A', [{ stepNumber: 1, type: 'AutoEmail', delayMinutes: 0, emailId: ids.email }], [c.id], NOW)).sequenceId;
     const m2 = await sequence('Nurture B', 'Marketing', [{ stepNumber: 1, type: 'AutoEmail', delayMinutes: 0, emailId: ids.email }]);
     const s1 = await sequence('Outbound A', 'Sales', [auto(1, 0, 'Hi')]);
-    const c = await contact();
-    expect((await enroll(ctx, { sequenceId: m1, contactIds: [c.id], now: NOW })).enrolled).toBe(1);
-    const again = await enroll(ctx, { sequenceId: m2, contactIds: [c.id], now: NOW });
-    expect(again).toEqual({ enrolled: 0, skipped: [{ contactId: c.id, reason: 'already_in_sequence' }] });
+    expect(await retiredCode(enroll(ctx, { sequenceId: m2, contactIds: [c.id], now: NOW }))).toBe('MARKETING_SEQUENCES_RETIRED');
+    expect(await rows(w.handle.db, sql`select 1 from "enrollment" where "sequence_id" = ${m2}`)).toHaveLength(0);
     expect((await enroll(ctx, { sequenceId: s1, contactIds: [c.id], mailboxConnectionId: ids.mbx, now: NOW })).enrolled).toBe(1);
     expect((await enrolment(c.id, m1)).kind).toBe('Marketing');
     expect((await enrolment(c.id, s1)).kind).toBe('Sales');
+    // The same-kind rule, kept on the kind that still enrols: a second Sales enrolment is skipped already_in_sequence.
+    const s2 = await sequence('Outbound A2', 'Sales', [auto(1, 0, 'Hi')]);
+    const again = await enroll(ctx, { sequenceId: s2, contactIds: [c.id], mailboxConnectionId: ids.mbx, now: NOW });
+    expect(again).toEqual({ enrolled: 0, skipped: [{ contactId: c.id, reason: 'already_in_sequence' }] });
   });
 
   it('the reverse: Sales then Marketing is allowed, a second Sales is skipped', async () => {
     const s1 = await sequence('Outbound B', 'Sales', [auto(1, 0, 'Hi')]);
     const s2 = await sequence('Outbound C', 'Sales', [auto(1, 0, 'Hi')]);
-    const m1 = await sequence('Nurture C', 'Marketing', [{ stepNumber: 1, type: 'AutoEmail', delayMinutes: 0, emailId: ids.email }]);
     const c = await contact();
     expect((await enroll(ctx, { sequenceId: s1, contactIds: [c.id], mailboxConnectionId: ids.mbx, now: NOW })).enrolled).toBe(1);
-    expect((await enroll(ctx, { sequenceId: m1, contactIds: [c.id], now: NOW })).enrolled).toBe(1);
+    // #42 (Q1): a legacy Marketing enrolment lives alongside the Sales one (one live per kind); new ones are refused.
+    const m1 = (await legacy('Nurture C', [{ stepNumber: 1, type: 'AutoEmail', delayMinutes: 0, emailId: ids.email }], [c.id], NOW)).sequenceId;
+    expect((await enrolment(c.id, m1)).status).toBe('Active');
+    expect(await retiredCode(enroll(ctx, { sequenceId: m1, contactIds: [c.id], now: NOW }))).toBe('MARKETING_SEQUENCES_RETIRED');
     const again = await enroll(ctx, { sequenceId: s2, contactIds: [c.id], mailboxConnectionId: ids.mbx, now: NOW });
     expect(again.skipped).toEqual([{ contactId: c.id, reason: 'already_in_sequence' }]);
   });
@@ -327,32 +341,10 @@ describe('tick', () => {
     expect(tasks[2]!.body).toContain('Closing the loop, Dana');
   });
 
-  it('a marketing step goes through SES (sandboxed) and an unsubscribed contact is blocked and exits', async () => {
-    const id = await sequence('Nurture send', 'Marketing', [{ stepNumber: 1, type: 'AutoEmail', delayMinutes: 0, emailId: ids.email },
-      { stepNumber: 2, type: 'Task', delayMinutes: 60, taskTitle: 'Check in' }]);
-    const ok = await contact();
-    const out = await contact();
-    await ledger.append(ctx, 'ConsentEvent', [{ EmailAddress: out.email, Action: 'OptOut', Source: 'OneClick', Wording: 'Unsubscribe from all', OccurredAt: at(-H).toISOString() }]);
-    ses.reset();
-    await enroll(ctx, { sequenceId: id, contactIds: [ok.id, out.id], now: at(7 * D) });
-    await tick(at(7 * D));
-    const accepted = ses.accepted();
-    expect(accepted).toHaveLength(1);
-    expect(accepted[0]!.msg.to).toBe(SANDBOX);
-    expect(accepted[0]!.msg.subject).toContain(ok.email);
-    const sent = (await sendsOf((await enrolment(ok.id, id)).id as string))[0]!;
-    expect([sent.status, sent.channel, sent.class]).toEqual(['Sent', 'Ses', 'Marketing']);
-    const blockedE = await enrolment(out.id, id);
-    const blocked = (await sendsOf(blockedE.id as string))[0]!;
-    expect([blocked.status, blocked.block_reason]).toEqual(['Blocked', 'unsubscribed_all']);
-    expect([blockedE.status, blockedE.exit_reason]).toEqual(['Exited', 'Unsubscribed']);
-  });
-
   it('the goal rule exits the contact at the next tick', async () => {
-    const id = await sequence('Goal seq', 'Marketing', [{ stepNumber: 1, type: 'AutoEmail', delayMinutes: 60, emailId: ids.email }],
-      { Goal: { field: 'LifecycleStage', op: 'eq', value: 'Customer' } });
     const c = await contact();
-    await enroll(ctx, { sequenceId: id, contactIds: [c.id], now: at(8 * D) });
+    const { sequenceId: id } = await legacy('Goal seq', [{ stepNumber: 1, type: 'AutoEmail', delayMinutes: 60, emailId: ids.email }], [c.id], at(8 * D),
+      { Goal: { field: 'LifecycleStage', op: 'eq', value: 'Customer' } });
     await update(ctx, 'Contact', c.id, { LifecycleStage: 'Customer' }, SYS);
     ses.reset();
     const r = await tick(at(8 * D + 2 * H));
@@ -435,12 +427,11 @@ describe('exits', () => {
   it('with EndForCompanyOnReply a reply exits colleagues at the same company in the same sequence', async () => {
     const acct = (await create(ctx, 'Account', { Name: `Prospect Co ${hex(6)}` }, SYS)).Id as string;
     const id = await sequence('Company seq', 'Sales', [auto(1, 60, 'Hi')], { EndForCompanyOnReply: true });
-    const other = await sequence('Other seq', 'Marketing', [{ stepNumber: 1, type: 'AutoEmail', delayMinutes: 60, emailId: ids.email }]);
     const a = await contact({ AccountId: acct });
     const b = await contact({ AccountId: acct });
     const m = await contact({ AccountId: acct });
+    const { sequenceId: other } = await legacy('Other seq', [{ stepNumber: 1, type: 'AutoEmail', delayMinutes: 60, emailId: ids.email }], [m.id], at(20 * D));
     await enroll(ctx, { sequenceId: id, contactIds: [a.id, b.id], mailboxConnectionId: ids.mbx, now: at(20 * D) });
-    await enroll(ctx, { sequenceId: other, contactIds: [m.id], now: at(20 * D) });
     const r = await onCrmSignal(ctx, { kind: 'reply', contactIds: [a.id], at: at(20 * D + 5 * MIN) });
     expect(r.exited).toBe(2);
     expect((await enrolment(a.id, id)).exit_reason).toBe('Replied');
@@ -513,56 +504,57 @@ describe('pause, restart and manual exit', () => {
 });
 
 describe('at most once', () => {
-  const toContact = (p: ReturnType<typeof fakeProvider>, email: string) => p.accepted().filter((a) => a.msg.subject.includes(email));
+  // P8.6: these ran on a legacy marketing sequence through SES; the engine now sends from the owner's mailbox only, so they
+  // run on a sales sequence with a Gmail fake that accepts the message and then fails the connection.
   const sendRow = async (contactId: string, sequenceId: string) => (await sendsOf((await enrolment(contactId, sequenceId)).id as string))[0]!;
+  const crashSteps = (): StepInput[] => [auto(1, 0, 'Hello {{ contact.FirstName }}', 'Crash check'), { stepNumber: 2, type: 'Task', delayMinutes: 60, taskTitle: 'Check in' }];
 
   it('a provider crash after accept, then the tick re-run, sends exactly once (direct tick)', async () => {
-    const crashing = fakeProvider({ crashAfterAccept: (k) => k === 1 });
-    setEmailChannel(crashing);
+    let k = 0;
+    gm.crash = () => ++k === 1;
     try {
-      const id = await sequence('Crash direct', 'Marketing', [{ stepNumber: 1, type: 'AutoEmail', delayMinutes: 0, emailId: ids.email },
-        { stepNumber: 2, type: 'Task', delayMinutes: 60, taskTitle: 'Check in' }]);
       const c = await contact();
       const t0 = at(30 * D);
-      await enroll(ctx, { sequenceId: id, contactIds: [c.id], now: t0 });
+      gm.clock = t0;
+      const id = await sequence('Crash direct', 'Sales', crashSteps());
+      await enroll(ctx, { sequenceId: id, contactIds: [c.id], mailboxConnectionId: ids.mbx, now: t0 });
       await tick(t0);
-      expect(toContact(crashing, c.email)).toHaveLength(1);
+      expect(gmailTo(c.email)).toHaveLength(1);
       expect((await sendRow(c.id, id)).status).toBe('Sending');
       await tick(at(30 * D + 11 * MIN)); // lease over, still inside the 15-minute window: left alone
-      expect(toContact(crashing, c.email)).toHaveLength(1);
+      expect(gmailTo(c.email)).toHaveLength(1);
       expect((await sendRow(c.id, id)).status).toBe('Sending');
       await tick(at(30 * D + 20 * MIN));
-      expect(toContact(crashing, c.email)).toHaveLength(1);
+      expect(gmailTo(c.email)).toHaveLength(1);
       expect((await sendRow(c.id, id)).status).toBe('Unknown');
       expect((await enrolment(c.id, id)).step_number).toBe(2);
       expect(await sendsOf((await enrolment(c.id, id)).id as string)).toHaveLength(1);
     } finally {
-      setEmailChannel(ses);
+      gm.crash = null;
     }
   });
 
   it('a crash after accept inside the job runner is never retried, and the send becomes Unknown', async () => {
-    const crashing = fakeProvider({ crashAfterAccept: () => true });
-    setEmailChannel(crashing);
+    gm.crash = () => true;
     try {
-      const id = await sequence('Crash job', 'Marketing', [{ stepNumber: 1, type: 'AutoEmail', delayMinutes: 0, emailId: ids.email },
-        { stepNumber: 2, type: 'Task', delayMinutes: 60, taskTitle: 'Check in' }]);
       const c = await contact();
       const t0 = at(31 * D);
-      await enroll(ctx, { sequenceId: id, contactIds: [c.id], now: t0 });
+      gm.clock = t0;
+      const id = await sequence('Crash job', 'Sales', crashSteps());
+      await enroll(ctx, { sequenceId: id, contactIds: [c.id], mailboxConnectionId: ids.mbx, now: t0 });
       await runJobs(w.handle.db, { now: t0, limit: 200 });
-      expect(toContact(crashing, c.email)).toHaveLength(1);
+      expect(gmailTo(c.email)).toHaveLength(1);
       const s = await sendRow(c.id, id);
       expect(s.status).toBe('Sending');
       const [job] = await rows<Row>(w.handle.db, sql`select "status" from "job" where "dedupe_key" = ${`mkt.deliver:${String(s.id)}`}`);
       expect(job!.status).toBe('Dead');
       await runJobs(w.handle.db, { now: at(31 * D + 11 * MIN), limit: 200 });
       await runJobs(w.handle.db, { now: at(31 * D + 20 * MIN), limit: 200 });
-      expect(toContact(crashing, c.email)).toHaveLength(1);
+      expect(gmailTo(c.email)).toHaveLength(1);
       expect((await sendRow(c.id, id)).status).toBe('Unknown');
       expect((await enrolment(c.id, id)).step_number).toBe(2);
     } finally {
-      setEmailChannel(ses);
+      gm.crash = null;
     }
   });
 });
@@ -577,9 +569,11 @@ describe('marketing.send is needed to activate or enrol a marketing sequence', (
     expect(editor.actor.grants.has('marketing.edit')).toBe(true);
     expect(editor.actor.grants.has('marketing.send')).toBe(false);
 
-    // Activate: the editor can build a marketing sequence but not switch it on.
-    const draft = await createSequence(editor, { name: 'Eddie nurture', kind: 'Marketing', subscriptionTypeId: ids.news });
-    await saveStep(editor, draft.Id as string, { stepNumber: 1, type: 'AutoEmail', delayMinutes: 0, emailId: ids.email });
+    // #42 (Q1): nobody builds a new marketing sequence any more, the editor included.
+    expect(await retiredCode(createSequence(editor, { name: 'Eddie nurture', kind: 'Marketing', subscriptionTypeId: ids.news }))).toBe('MARKETING_SEQUENCES_RETIRED');
+    // Activate: a legacy draft marketing sequence still needs marketing.send, checked before anything else.
+    const draft = { Id: (await seedLegacyMarketingSequence(ctx, { name: 'Eddie nurture', status: 'Draft', subscriptionTypeId: ids.news,
+      steps: [{ stepNumber: 1, type: 'AutoEmail', delayMinutes: 0, emailId: ids.email }] })).sequenceId };
     expect(await code(activateSequence(editor, draft.Id as string))).toBe('PERMISSION_DENIED');
     expect((await rows<Row>(w.handle.db, sql`select "status" from "sequence" where "id" = ${draft.Id}`))[0]!.status).toBe('Draft');
 

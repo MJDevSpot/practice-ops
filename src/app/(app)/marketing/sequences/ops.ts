@@ -1,4 +1,4 @@
-import { marketing, OpsError, records, search, type Ctx } from '../../../../services';
+import { has, marketing, OpsError, records, search, type Ctx } from '../../../../services';
 
 /** What the sequence screens do, with the caller's context passed in (see broadcasts/ops.ts). The services re-check every permission. */
 
@@ -6,6 +6,22 @@ type Row = Record<string, unknown>;
 export type StepForm = Parameters<typeof marketing.sequences.saveStep>[2];
 export interface SkippedContact { contactId: string; reason: string; message: string }
 export interface EnrolResult { enrolled: number; skipped: SkippedContact[] }
+
+/** How the sequence screens show a sequence. */
+export interface SequenceScreenMode { retired: boolean; statusLabel: string; canEdit: boolean; canSend: boolean; note: string | null }
+
+/**
+ * P8.6: a Marketing sequence (retired, #42) is history: it shows as "Retired", read-only, with a note pointing to journeys.
+ * A Sales sequence shows its own status; marketing.salesSequences lets a person change it and enrol.
+ */
+export function sequenceScreenMode(ctx: Ctx, seq: { Kind?: unknown; Status?: unknown }): SequenceScreenMode {
+  if (seq.Kind !== 'Sales') {
+    return { retired: true, statusLabel: 'Retired', canEdit: false, canSend: false,
+      note: 'Marketing sequences are retired. This one is kept to read. Send marketing email over time from a journey.' };
+  }
+  const sales = has(ctx, 'marketing.salesSequences');
+  return { retired: false, statusLabel: String(seq.Status ?? ''), canEdit: sales, canSend: sales, note: null };
+}
 
 export const createSequenceFor = (ctx: Ctx, input: { name: string; kind: 'Marketing' | 'Sales'; subscriptionTypeId?: string }): Promise<Row> =>
   marketing.sequences.createSequence(ctx, input);
@@ -48,4 +64,39 @@ export async function exitFor(ctx: Ctx, id: string, reason: string): Promise<{ e
   if (!String(reason ?? '').trim()) throw new OpsError('VALIDATION', 'Say why this contact is leaving the sequence.', 'Give a short reason; it is kept in the audit log.');
   await marketing.sequences.exitEnrollment(ctx, id, reason);
   return { exited: true };
+}
+
+export interface ExitRulesForm { endForCompanyOnReply: boolean; lifecycleStage?: string; listId?: string }
+type Rule = { field?: string; op?: string; value?: unknown; inList?: string; any?: Rule[] };
+
+/**
+ * The goal rule the exit form writes: leave when the contact reaches a lifecycle stage, or is on a list, or either.
+ * Null when neither is chosen.
+ */
+export function goalFromForm(f: ExitRulesForm): Rule | null {
+  const parts: Rule[] = [];
+  if (f.lifecycleStage) parts.push({ field: 'LifecycleStage', op: 'eq', value: f.lifecycleStage });
+  if (f.listId) parts.push({ inList: f.listId });
+  return parts.length === 0 ? null : parts.length === 1 ? parts[0]! : { any: parts };
+}
+
+/** Reads a stored goal back into the form. `custom` is true when the rule is one the form cannot show (set by an agent). */
+export function formFromGoal(goal: unknown): { lifecycleStage: string; listId: string; custom: boolean } {
+  const out = { lifecycleStage: '', listId: '', custom: false };
+  if (goal == null) return out;
+  const g = goal as Rule;
+  const parts = Array.isArray(g.any) ? g.any : [g];
+  for (const p of parts) {
+    const keys = Object.keys(p ?? {});
+    if (p?.field === 'LifecycleStage' && p.op === 'eq' && typeof p.value === 'string' && keys.length === 3 && !out.lifecycleStage) out.lifecycleStage = p.value;
+    else if (typeof p?.inList === 'string' && keys.length === 1 && !out.listId) out.listId = p.inList;
+    else return { lifecycleStage: '', listId: '', custom: true };
+  }
+  return out;
+}
+
+/** Saves the exit form. A custom rule is left alone unless the form now names a stage or a list. */
+export async function setExitRulesFor(ctx: Ctx, id: string, f: ExitRulesForm, keepCustomGoal = false): Promise<Row> {
+  const goal = goalFromForm(f);
+  return marketing.sequences.setExitRules(ctx, { sequenceId: id, endForCompanyOnReply: f.endForCompanyOnReply, ...(keepCustomGoal && goal === null ? {} : { goal }) });
 }

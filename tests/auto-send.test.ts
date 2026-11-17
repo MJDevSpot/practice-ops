@@ -143,6 +143,22 @@ describe('send_email step', () => {
     expect(after!.status).toBe('Sent');
   });
 
+  it('a journey on a campaign notes the contact Targeted when queued and Sent when delivered, as broadcasts do (6.F)', async () => {
+    const camp = await create(o, 'Campaign', { Name: `Journey campaign ${tag()}`, UtmCampaign: `journey-campaign-${tag()}` }, SYS);
+    const aut = await live(manual, sendGraph(ids.mkt!));
+    await o.db.execute(sql`update "automation" set "campaign_id" = ${camp.Id} where "id" = ${aut}`);
+    const c = await contact();
+    const plain = await contact();
+    await enterAndTick(await live(manual, sendGraph(ids.mkt!)), plain.id);
+    await enterAndTick(aut, c.id);
+    const members = () => rows<Row>(o.db, sql`select "contact_id", "status" from "campaign_member" where "campaign_id" = ${camp.Id}`);
+    expect(await members()).toEqual([{ contact_id: c.id, status: 'Targeted' }]);
+    const res = await dispatchDue(o, { now: at(MIN) });
+    expect(res.sent).toBe(2);
+    expect(await members()).toEqual([{ contact_id: c.id, status: 'Sent' }]);
+    expect(await rows(o.db, sql`select 1 from "campaign_member" where "contact_id" = ${plain.id}`)).toHaveLength(0);
+  });
+
   it('a replayed send step creates no second Send', async () => {
     const aut = await live(manual, sendGraph(ids.mkt!));
     const c = await contact();

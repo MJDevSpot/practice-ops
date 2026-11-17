@@ -25,6 +25,7 @@ import { createApiKey } from '../../src/platform/api-keys';
 import type { Ctx } from '../../src/platform/context';
 import { create, update } from '../../src/platform/records';
 import { at, code, contact, gm, gmailTo, MIN, NOW, readyEmail, restoreEnv, sesTo, setEnv, setup, SYS, tableHashes, type Kit } from './kit';
+import { seedLegacyMarketingSequence } from '../helpers';
 
 let k: Kit;
 let mcp: Ctx;
@@ -63,12 +64,18 @@ async function nothingReachedThem(): Promise<void> {
     expect(leaked, bad.email).toEqual([]);
   }
 }
-async function marketingSequence(emailId: string, activate: boolean): Promise<string> {
-  const s = await createSequence(k.ctx, { name: `No-path nurture ${++n}`, kind: 'Marketing', subscriptionTypeId: k.ids.news });
-  await saveStep(k.ctx, s.Id as string, { stepNumber: 1, type: 'AutoEmail', delayMinutes: 0, emailId });
-  if (activate) await activateSequence(k.ctx, s.Id as string);
+/** #42 (Q1): a marketing sequence from before Phase 7 (new ones are refused), seeded with these contacts already in it. */
+async function marketingSequence(emailId: string, activate: boolean, contactIds: string[] = []): Promise<string> {
+  return (await seedLegacyMarketingSequence(k.ctx, { name: `No-path nurture ${++n}`, subscriptionTypeId: k.ids.news, status: activate ? 'Active' : 'Draft',
+    steps: [{ stepNumber: 1, type: 'AutoEmail', delayMinutes: 0, emailId }], enrolments: contactIds.map((contactId) => ({ contactId, enrolledAt: NOW })) })).sequenceId;
+}
+/** A Draft sales sequence: a target for the generic-write attempts (#42: any kind; new ones are sales). */
+async function draftSalesSequence(): Promise<string> {
+  const s = await createSequence(k.ctx, { name: `No-path draft ${++n}`, kind: 'Sales' });
+  await saveStep(k.ctx, s.Id as string, { stepNumber: 1, type: 'AutoEmail', delayMinutes: 0, subject: 'Quick question', body: 'Hi {{ contact.FirstName }}' });
   return s.Id as string;
 }
+const retiredCode = (p: Promise<unknown>) => p.then(() => 'OK', (e: { code?: string; details?: { code?: string } }) => e.details?.code ?? e.code ?? String(e));
 async function salesSequence(): Promise<string> {
   const s = await createSequence(k.ctx, { name: `No-path outbound ${++n}`, kind: 'Sales' });
   await saveStep(k.ctx, s.Id as string, { stepNumber: 1, type: 'AutoEmail', delayMinutes: 0, subject: 'Quick question', body: 'Hi {{ contact.FirstName }}' });
@@ -103,13 +110,14 @@ describe('every send path blocks the unsubscribed and the bounced address', () =
     await nothingReachedThem();
   });
 
-  it('marketing sequence', async () => {
+  it('marketing sequence (retired, P8.6): a stray live enrolment sends nothing to anyone', async () => {
     const good = await contact(k.ctx);
     const { emailId } = await readyEmail(k.ctx, k.ids.news);
-    const id = await marketingSequence(emailId, true);
-    await enroll(k.ctx, { sequenceId: id, contactIds: [good.id, unsub.id, bounced.id], now: NOW });
+    // P8.6: the engine has no marketing branch; live marketing enrolments (none in production) are ended, never sent.
+    await marketingSequence(emailId, true, [good.id, unsub.id, bounced.id]);
     for (const m of [0, 10, 20]) await tickAt(at(m * MIN));
-    expect(sesTo(fake.accepted(), good.email)).toHaveLength(1);
+    expect(sesTo(fake.accepted(), good.email)).toHaveLength(0);
+    expect(await sendsTo(good.id)).toEqual([]);
     await nothingReachedThem();
   });
 
@@ -178,11 +186,14 @@ describe('each MCP send tool, after the person confirms, still cannot reach them
   it('activate_sequence then enroll_in_sequence (Marketing: always confirmed)', async () => {
     const good = await contact(k.ctx);
     const { emailId } = await readyEmail(k.ctx, k.ids.news);
+    // #42 (Q1): an agent can no longer switch on or fill a marketing sequence; both are refused and nothing is sent to anyone.
+    // The confirmed agent path that remains (sales, above AgentSendThreshold) is the next test.
     const id = await marketingSequence(emailId, false);
-    await confirmed('activate_sequence', { sequenceId: id });
-    await confirmed('enroll_in_sequence', { sequenceId: id, contactIds: [good.id, unsub.id, bounced.id] });
+    expect(await retiredCode(run('activate_sequence', { sequenceId: id }))).toBe('MARKETING_SEQUENCES_RETIRED');
+    await update(k.ctx, 'Sequence', id, { Status: 'Active' }, SYS); // even if it were Active
+    expect(await retiredCode(run('enroll_in_sequence', { sequenceId: id, contactIds: [good.id, unsub.id, bounced.id] }))).toBe('MARKETING_SEQUENCES_RETIRED');
     for (const m of [0, 10, 20]) await tickAt(at(H2 + 2 * H1 + m * MIN));
-    expect(sesTo(fake.accepted(), good.email)).toHaveLength(1);
+    expect(sesTo(fake.accepted(), good.email)).toHaveLength(0);
     await nothingReachedThem();
   });
 
@@ -212,7 +223,7 @@ describe('generic writes cannot create or change a send, a broadcast or a sequen
     const { secret } = await createApiKey(k.ctx, { name: 'Acceptance key' });
     const { emailId, versionId } = await readyEmail(k.ctx, k.ids.news);
     const draft = await createBroadcast(k.ctx, { name: `REST target ${++n}`, emailId, listId: await listOf([bounced.id]) });
-    const seq = await marketingSequence(emailId, false);
+    const seq = await draftSalesSequence();
     let ip = 0;
     const rest = async (method: string, object: string, body: unknown, id?: string) => {
       const res = await handleRest(new Request(`http://localhost/api/v1/${object}${id ? `/${id}` : ''}`, {
@@ -242,7 +253,7 @@ describe('generic writes cannot create or change a send, a broadcast or a sequen
   it('MCP create_record and update_record are refused and change nothing', async () => {
     const { emailId, versionId } = await readyEmail(k.ctx, k.ids.news);
     const draft = await createBroadcast(k.ctx, { name: `MCP target ${++n}`, emailId, listId: await listOf([bounced.id]) });
-    const seq = await marketingSequence(emailId, false);
+    const seq = await draftSalesSequence();
     const before = await tableHashes(k.w.handle.db, GUARDED);
     const attempts: [string, Record<string, unknown>][] = [
       ['create_record', { object: 'Send', values: { ContactId: unsub.id, ToAddress: unsub.email, Origin: 'Broadcast', EmailId: emailId, EmailVersionId: versionId,
@@ -274,11 +285,18 @@ describe('deliver() is the only path to a provider', () => {
 
   /** The callers of a channel's send: EmailChannel.send in channel.ts (deliver), TextChannel.send in text.ts (deliverText). */
   const SEND_CALLERS = ['src/integrations/outbound/channel.ts', 'src/integrations/outbound/text.ts'];
-  /** Channel implementations: they define send(msg) and talk to their provider; none calls another channel's send. */
-  const IMPLEMENTATIONS = ['src/integrations/ses/fake.ts', 'src/integrations/ses/index.ts', 'src/integrations/mailbox/send.ts',
-    'src/integrations/twilio/fake.ts', 'src/integrations/twilio/index.ts'];
-  /** The Gmail channel is the only caller of the mailbox provider's sendRaw. */
-  const SEND_RAW_CALLERS = ['src/integrations/mailbox/send.ts'];
+  /**
+   * Channel implementations, each with the exported factory that builds it: they define send(msg) and talk to their provider;
+   * none calls another channel's send. The mailbox channel (P8.1: Gmail and Microsoft) is mailboxChannel in mailbox/send.ts.
+   */
+  const IMPLEMENTATION_EXPORTS: Record<string, string> = {
+    'src/integrations/ses/fake.ts': 'fakeProvider', 'src/integrations/ses/index.ts': 'sesChannel',
+    'src/integrations/mailbox/send.ts': 'mailboxChannel',
+    'src/integrations/twilio/fake.ts': 'fakeTextProvider', 'src/integrations/twilio/index.ts': 'twilioChannel',
+  };
+  const IMPLEMENTATIONS = Object.keys(IMPLEMENTATION_EXPORTS);
+  /** The mailbox channel is the only caller of a mailbox provider's sendRaw (Gmail) and sendMessage (Microsoft Graph). */
+  const PROVIDER_SEND_CALLERS = ['src/integrations/mailbox/send.ts'];
 
   it('only src/integrations/outbound/channel.ts and text.ts call .send( on a channel', () => {
     expect(files.length).toBeGreaterThan(100);
@@ -289,7 +307,16 @@ describe('deliver() is the only path to a provider', () => {
     const defines = callers(/\b(async\s+)?send\s*\(\s*msg\b|\bsend:\s*async\b/);
     // channel.ts and text.ts declare the interfaces (send(msg: OutboundMessage), send(msg: OutboundText)); the rest implement them.
     expect(defines).toEqual([...IMPLEMENTATIONS, ...SEND_CALLERS].sort());
-    expect(callers(/\.sendRaw\s*\(/)).toEqual(SEND_RAW_CALLERS);
+    for (const [file, factory] of Object.entries(IMPLEMENTATION_EXPORTS)) {
+      expect(strip(readFileSync(join(root, file), 'utf8')), `${file} exports ${factory}`).toMatch(new RegExp(`\\bexport\\s+function\\s+${factory}\\s*\\(`));
+    }
+    // gmailChannel is only the Phase 2 name of the same function.
+    expect(strip(readFileSync(join(root, 'src/integrations/mailbox/send.ts'), 'utf8'))).toMatch(/\bexport\s+const\s+gmailChannel\s*=\s*mailboxChannel\s*;/);
+  });
+
+  it("only the mailbox channel calls a mailbox provider's sendRaw or sendMessage (non-null assertion included)", () => {
+    expect(callers(/\.sendRaw\s*!?\s*\(/)).toEqual(PROVIDER_SEND_CALLERS);
+    expect(callers(/\.sendMessage\s*!?\s*\(/)).toEqual(PROVIDER_SEND_CALLERS);
   });
 
   it('deliver is called only by the gated senders: dispatch, preview (test and operational) and sequences', () => {

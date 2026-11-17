@@ -5,30 +5,36 @@
 import type { Ctx } from '../../platform/context';
 import { errorResponse } from '../../platform/collab/http';
 import { OpsError } from '../../platform/errors';
-import { baseUrl, configured, missingMailboxSettings } from './config';
+import { baseUrl, configured, missingSettings, type ProviderKind } from './config';
 import { finishConnect, startConnect } from './index';
 import { startReconnect } from './send';
 
-const notConfigured = () => Response.json({
+const notConfigured = (kind: ProviderKind = 'Google') => Response.json({
   ok: false,
-  error: { code: 'UNAVAILABLE', message: 'Mailbox sync is not configured on this deployment.', hint: `Set ${missingMailboxSettings().join(', ')}.` },
+  error: {
+    code: 'UNAVAILABLE', message: kind === 'Microsoft' ? 'Microsoft 365 mailboxes are not set up on this deployment.' : 'Mailbox sync is not configured on this deployment.',
+    hint: `Set ${missingSettings(kind).join(', ')}.`,
+  },
 }, { status: 503 });
 const redirect = (location: string) => new Response(null, { status: 302, headers: { Location: location, 'Cache-Control': 'no-store' } });
 
 /**
  * 302 to the provider's consent screen for the signed-in user, or 503 when not configured. `?reconnect=<id>` re-consents
- * one of the caller's own connections to add sending, `?calendar=<id>` to add calendar access for bookings (startReconnect);
- * otherwise it starts a new connect.
+ * one of the caller's own connections to add sending, `?calendar=<id>` to add calendar access for bookings (startReconnect;
+ * the connection's own provider); otherwise it starts a new connect with Google, or Microsoft 365 for `?provider=microsoft`
+ * (503 naming the missing Azure settings when those are not set).
  */
 export async function connectResponse(req: Request, getCtx: () => Promise<Ctx>): Promise<Response> {
-  if (!configured()) return notConfigured();
+  const params = new URL(req.url).searchParams;
+  const kind: ProviderKind = params.get('provider')?.toLowerCase() === 'microsoft' ? 'Microsoft' : 'Google';
+  const reconnect = params.get('reconnect');
+  const calendar = params.get('calendar');
+  if (!configured()) return notConfigured(kind);
+  if (!reconnect && !calendar && !configured(process.env, kind)) return notConfigured(kind);
   try {
-    const params = new URL(req.url).searchParams;
-    const reconnect = params.get('reconnect');
-    const calendar = params.get('calendar');
     const ctx = await getCtx();
     if (calendar) return redirect(await startReconnect(ctx, calendar, 'calendar'));
-    return redirect(reconnect ? await startReconnect(ctx, reconnect) : await startConnect(ctx));
+    return redirect(reconnect ? await startReconnect(ctx, reconnect) : await startConnect(ctx, kind));
   } catch (e) {
     return errorResponse(e, 'mailbox/connect');
   }

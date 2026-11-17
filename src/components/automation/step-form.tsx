@@ -3,6 +3,7 @@
 import type { Step } from '../../automation/types';
 import type { BuilderOptions, Opt } from './options';
 import { RuleEditor } from './rule-editor';
+import { formatDuration } from './graph';
 
 type Cfg = Record<string, unknown>;
 const WEB_EVENTS = ['PageView', 'FormView', 'FormSubmit', 'LinkClick', 'Download', 'EmailClick', 'Booking', 'Custom', 'EmailOpen', 'EmailReply', 'TextReply', 'TextClick'];
@@ -86,7 +87,7 @@ export function StepForm({ step, subjectType, opts, readOnly, onConfig }: { step
               </div>
               <Text id={`${id}-off`} type="number" label="Minutes after the date (negative for before)" value={c.offsetMinutes ?? 0} onChange={(v) => set('offsetMinutes', v === '' ? 0 : Number(v))} />
             </>
-          ) : <Text id={`${id}-min`} type="number" label="Minutes" value={c.minutes} help="1 to 525,600. A day is 1,440." onChange={(v) => set('minutes', v === '' ? '' : Number(v))} />}
+          ) : <Text id={`${id}-min`} type="number" label="Minutes" value={c.minutes} help={`1 to 525,600. A day is 1,440.${Number(c.minutes) > 0 ? ` Currently ${formatDuration(Number(c.minutes))}.` : ''}`} onChange={(v) => set('minutes', v === '' ? '' : Number(v))} />}
         </>
       );
       break;

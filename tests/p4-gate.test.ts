@@ -286,6 +286,9 @@ describe('row 4: suppression per number', () => {
       await suppressNumber(sys, { phone: p.phone, reason: reason as 'Manual' });
       expectBlock(await one(bct(p)), expected);
     }
+    const e = await ready(); // Phase 6 erase writes reason Erased directly (suppressNumber refuses it); it still blocks
+    await ledger.append(sys, 'NumberSuppression', [{ Phone: e.phone, Reason: 'Erased' }]);
+    expectBlock(await one(bct(e)), 'suppressed_manual');
     const p = await ready();
     await applyKeyword(sys, { phone: p.phone, keyword: 'Stop', body: 'STOP', inboundTextId: await inbound(p, 'STOP', NOW.getTime() - MIN, 'Stop'), at: NOW });
     expectBlock(await one(bct(p)), 'suppressed_stop');

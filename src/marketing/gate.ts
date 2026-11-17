@@ -3,6 +3,7 @@ import { sql, type SQL } from 'drizzle-orm';
 import { rows, type Row } from '../db/client';
 import type { Ctx } from '../platform/context';
 import { OpsError } from '../platform/errors';
+import { hasSendScope } from '../integrations/mailbox/send';
 import { DEFAULT_WARMUP } from './objects';
 import type { ParsedPhone } from './p4-types';
 import { parsePhone } from './sms-phone';
@@ -13,7 +14,6 @@ const MIN = 60_000;
 const HOUR = 60 * MIN;
 const DAY = 24 * HOUR;
 const TICKET_MS = 5 * MIN;
-const GMAIL_SEND = 'https://www.googleapis.com/auth/gmail.send';
 const ADDRESS = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const SUPPRESSED: Record<string, BlockReason> = {
   HardBounce: 'suppressed_hard_bounce', RepeatedSoftBounce: 'suppressed_soft_bounce', Complaint: 'suppressed_complaint', Manual: 'suppressed_manual',
@@ -131,7 +131,8 @@ async function run(ctx: Ctx, inputs: GateInput[]): Promise<Outcome[]> {
     return [i.source.emailId];
   }));
   const emails = byId(emailIds.length ? await rows(db, sql`
-    select "id", "class", "subscription_type_id", "allow_repeat" from "email" where "id" = ${anyOf(emailIds)} and not "is_deleted"`) : []);
+    select "id", "class", "subscription_type_id", "allow_repeat", "sending_domain_id", "from_local_part" from "email"
+    where "id" = ${anyOf(emailIds)} and not "is_deleted"`) : []);
 
   const cands = inputs.map((input): Cand => classify(input, broadcasts, enrollments, stepOf(input), emails, runs));
   const live = cands.filter((c) => !c.missing);
@@ -148,11 +149,21 @@ async function run(ctx: Ctx, inputs: GateInput[]): Promise<Outcome[]> {
   const seeds = new Set((Array.isArray(settings.seed_list) ? settings.seed_list : []).filter((s: unknown) => typeof s === 'string').map(lower));
   const needSes = live.some((c) => c.input.channel === 'Ses');
   const [domain] = needSes ? await rows(db, sql`
-    select "id", "name", "status", "warmup_started_on"::text as "warmup_started_on", "warmup_plan" from "sending_domain"
+    select "id", "name", "status", "from_local_part", "allowed_senders", "warmup_started_on"::text as "warmup_started_on", "warmup_plan" from "sending_domain"
     where "purpose" = 'Sending' and not "is_deleted" order by coalesce("is_default", false) desc, "created_date" limit 1`) : [];
+  // Phase 8 (#39): an email naming its own sending domain is checked, warm-up limited and counted against that domain.
+  const ownIds = uniq(live.filter((c) => c.input.channel === 'Ses').map((c) => c.email?.sending_domain_id as string | undefined));
+  const ownDomains = byId(ownIds.length ? await rows(db, sql`
+    select "id", "name", "status", "purpose", "is_deleted", "from_local_part", "allowed_senders", "warmup_started_on"::text as "warmup_started_on", "warmup_plan"
+    from "sending_domain" where "id" = ${anyOf(ownIds)}`) : []);
+  const domainOf = (c: Cand): Row | null => {
+    const id = c.email?.sending_domain_id;
+    return typeof id === 'string' && id ? (ownDomains.get(id) ?? { id, name: null, status: 'Removed', is_deleted: true }) : (domain ?? null);
+  };
   const mbxIds = uniq(live.filter((c) => c.input.channel === 'Gmail').map((c) => c.enrollment?.mailbox_connection_id as string | undefined));
   const mailboxes = byId(mbxIds.length ? await rows(db, sql`
-    select "id", "status", "granted_scopes", "email_address" from "mailbox_connection" where "id" = ${anyOf(mbxIds)} and not "is_deleted"`) : []);
+    select m."id", m."status", m."granted_scopes", m."email_address", m."daily_send_cap", u."time_zone" as "owner_tz"
+    from "mailbox_connection" m left join "app_user" u on u."id" = m."user_id" where m."id" = ${anyOf(mbxIds)} and not m."is_deleted"`) : []);
 
   // Suppression and consent, by lower-cased address.
   const addrs = uniq(live.map((c) => c.addr));
@@ -244,22 +255,37 @@ async function run(ctx: Ctx, inputs: GateInput[]): Promise<Outcome[]> {
       and (("status" = 'Sent' and "sent_at" >= ${ts(capFrom)}) or ("status" = 'Queued' and coalesce("scheduled_for", "created_date") >= ${ts(capFrom)}
       and coalesce("scheduled_for", "created_date") < ${ts(capTo)}))`) : [], 'contact_id');
 
-  // Mailbox cap: Sent in the last 24 h plus Queued due within the next 24 h, per mailbox.
+  // Mailbox cap: Sent in the last 24 h plus Queued due within the next 24 h, per mailbox. Both mailbox reads say "is not null"
+  // so the planner can use the partial index ix_send_mailbox (0180_p8_6); `= any` already excludes null mailboxes.
   const salesMbx = uniq(sales.map((c) => c.enrollment!.mailbox_connection_id as string | null));
   const mbxRows = groupBy(salesMbx.length ? await rows(db, sql`
     select "id", "mailbox_connection_id", "status", coalesce("sent_at", "scheduled_for") as "at" from "send"
-    where "mailbox_connection_id" = ${anyOf(salesMbx)}
+    where "mailbox_connection_id" is not null and "mailbox_connection_id" = ${anyOf(salesMbx)}
       and (("status" = 'Sent' and "sent_at" > ${ts(new Date(now - DAY))}) or ("status" = 'Queued' and "scheduled_for" < ${ts(new Date(now + DAY))}))`) : [],
+  'mailbox_connection_id');
+  // Mailbox daily cap (Q2): Sent today plus Queued or Sending due before the day ends, across all the mailbox's sequences.
+  const mbxDay = groupBy(salesMbx.length ? await rows(db, sql`
+    select "id", "mailbox_connection_id", "status",
+      case when "status" = 'Sent' then "sent_at" when "status" = 'Sending' then coalesce("sending_at", "scheduled_for", "created_date")
+        else coalesce("scheduled_for", "created_date") end as "at"
+    from "send" where "mailbox_connection_id" is not null and "mailbox_connection_id" = ${anyOf(salesMbx)}
+      and (("status" = 'Sent' and "sent_at" > ${ts(new Date(now - DAY))}) or "status" in ('Queued', 'Sending'))`) : [],
   'mailbox_connection_id');
 
   // Warm-up: today's Sent for the domain (UTC day).
   const dayStart = Math.floor(now / DAY) * DAY;
-  const warmLimit = domain ? warmupLimit(domain, dayStart) : null;
-  let domainLeft = Infinity;
-  if (warmLimit != null && of('audience', 'operational').some((c) => c.input.channel === 'Ses')) {
-    const [r] = await rows<{ n: number }>(db, sql`select count(*)::int as "n" from "send" where "sending_domain_id" = ${domain!.id}
+  const domainLeft = new Map<string, number>();
+  const used = new Map<string, Row>();
+  for (const c of of('audience', 'operational')) {
+    const d = c.input.channel === 'Ses' ? domainOf(c) : null;
+    if (d?.id) used.set(d.id as string, d);
+  }
+  for (const [id, d] of used) {
+    const warmLimit = warmupLimit(d, dayStart);
+    if (warmLimit == null) continue;
+    const [r] = await rows<{ n: number }>(db, sql`select count(*)::int as "n" from "send" where "sending_domain_id" = ${id}
       and "status" = 'Sent' and "sent_at" >= ${ts(new Date(dayStart))}`);
-    domainLeft = warmLimit - (r?.n ?? 0);
+    domainLeft.set(id, warmLimit - (r?.n ?? 0));
   }
 
   // Broadcast throttle: Sent in the last hour per broadcast.
@@ -278,8 +304,8 @@ async function run(ctx: Ctx, inputs: GateInput[]): Promise<Outcome[]> {
   const batchThrottle = new Map<string, number>();
   const opsSeen = new Set<string>();
   const S = {
-    settings, contacts, users, seeds, domain: domain ?? null, mailboxes, suppressions, consent, types, sentEmail, sentStep, sentJourney,
-    doiPending, capRows, mbxRows, ahead,
+    settings, contacts, users, seeds, domainOf, mailboxes, suppressions, consent, types, sentEmail, sentStep, sentJourney,
+    doiPending, capRows, mbxRows, mbxDay, ahead,
   };
 
   return cands.map((c): Outcome => {
@@ -293,7 +319,10 @@ async function run(ctx: Ctx, inputs: GateInput[]): Promise<Outcome[]> {
         const m = c.enrollment!.mailbox_connection_id as string;
         batchMbx.set(m, (batchMbx.get(m) ?? 0) + 1);
       }
-      if ((c.col === 'audience' || c.col === 'operational') && c.input.channel === 'Ses') domainLeft -= 1;
+      if ((c.col === 'audience' || c.col === 'operational') && c.input.channel === 'Ses') {
+        const id = domainOf(c)?.id as string | undefined;
+        if (id && domainLeft.has(id)) domainLeft.set(id, domainLeft.get(id)! - 1);
+      }
     }
     return d;
   });
@@ -354,13 +383,14 @@ function classify(
 // ── Deciding one candidate ───────────────────────────────────────────────────────────────────────────
 
 interface Shared {
-  settings: Row; contacts: Map<string, Row>; users: Set<string>; seeds: Set<string>; domain: Row | null; mailboxes: Map<string, Row>;
+  settings: Row; contacts: Map<string, Row>; users: Set<string>; seeds: Set<string>; domainOf: (c: Cand) => Row | null; mailboxes: Map<string, Row>;
   suppressions: Map<string, string>; consent: Map<string, Row>; types: Map<string, Row>; sentEmail: Set<string>; sentStep: Set<string>;
-  sentJourney: Set<string>; doiPending: Set<string>; capRows: Map<string, Row[]>; mbxRows: Map<string, Row[]>; ahead: (c: Cand, r: Row) => boolean;
+  sentJourney: Set<string>; doiPending: Set<string>; capRows: Map<string, Row[]>; mbxRows: Map<string, Row[]>;
+  mbxDay: Map<string, Row[]>; ahead: (c: Cand, r: Row) => boolean;
 }
 interface Batch {
   batchCap: Map<string, number>; batchMbx: Map<string, number>; batchThrottle: Map<string, number>; opsSeen: Set<string>;
-  domainLeft: number; throttle: Map<string, { n: number; oldest: number | null }>; dayStart: number;
+  domainLeft: Map<string, number>; throttle: Map<string, { n: number; oldest: number | null }>; dayStart: number;
 }
 
 const block = (reason: BlockReason, detail: string): Outcome => ({ decision: { outcome: 'block', reason, detail }, note: detail });
@@ -387,14 +417,22 @@ function decide(c: Cand, S: Shared, B: Batch): Outcome {
 
   // 3. Channel ready.
   if (input.channel === 'Ses') {
-    if (!S.domain || S.domain.status !== 'Verified') {
-      return block('domain_unverified', S.domain ? `The sending domain ${S.domain.name} is ${String(S.domain.status ?? 'Pending').toLowerCase()}, not verified.`
-        : 'No sending domain is set up yet.');
+    const dom = S.domainOf(c);
+    if (!dom || dom.status !== 'Verified' || dom.is_deleted === true || (dom.purpose != null && dom.purpose !== 'Sending')) {
+      return block('domain_unverified', !dom ? 'No sending domain is set up yet.'
+        : dom.is_deleted === true || !dom.name ? 'The email\'s sending domain has been removed; choose another in the email\'s sender settings.'
+          : dom.purpose != null && dom.purpose !== 'Sending' ? `${dom.name} is a links domain, not a sending domain.`
+            : `The sending domain ${dom.name} is ${String(dom.status ?? 'Pending').toLowerCase()}, not verified.`);
+    }
+    const lp = typeof c.email?.from_local_part === 'string' ? lower(c.email.from_local_part) : '';
+    // A blank domain means the default, held to the default's senders (P8.X), as a named domain is to its own.
+    if (lp && !senderAllowed(dom, lp)) {
+      return block('domain_unverified', `${lp}@${dom.name} is not an allowed sender on ${dom.name}.`);
     }
   } else {
     const m = c.enrollment?.mailbox_connection_id ? S.mailboxes.get(c.enrollment.mailbox_connection_id as string) : undefined;
-    const scopes = String(m?.granted_scopes ?? '').split(/\s+/);
-    if (!m || m.status !== 'Connected' || !scopes.includes(GMAIL_SEND)) {
+    // gmail.send for a Google connection, Graph Mail.Send for a Microsoft one (P8.1).
+    if (!m || m.status !== 'Connected' || !hasSendScope(m.granted_scopes)) {
       return block('mailbox_unavailable', !m ? 'No connected mailbox is set for this send.'
         : m.status !== 'Connected' ? `The mailbox ${m.email_address} is ${String(m.status).toLowerCase()}; reconnect it.`
           : `The mailbox ${m.email_address} was connected without permission to send; reconnect it and allow sending.`);
@@ -474,7 +512,7 @@ function decide(c: Cand, S: Shared, B: Batch): Outcome {
   }
 
   // 11. Volume.
-  if (col === 'audience' && input.channel === 'Ses' && B.domainLeft <= 0) {
+  if (col === 'audience' && input.channel === 'Ses' && (B.domainLeft.get(S.domainOf(c)?.id as string) ?? Infinity) <= 0) {
     return defer('domain_daily_limit', new Date(B.dayStart + DAY), 'The sending domain reached today\'s warm-up limit.');
   }
   if (col === 'audience' && c.broadcast && num(c.broadcast.throttle_per_hour, 0) > 0) {
@@ -493,6 +531,18 @@ function decide(c: Cand, S: Shared, B: Batch): Outcome {
     if (used >= cap) {
       const oldest = counted.reduce<number | null>((a, r) => { const t = ms(r.at); return t != null && (a == null || t < a) ? t : a; }, null);
       return defer('mailbox_cap', after(now, (oldest ?? now) + DAY), `The mailbox reached its limit of ${cap} emails in 24 hours.`);
+    }
+    // The mailbox's own daily cap, across all its sequences, for the day in the mailbox owner's time zone (Q2).
+    const box = S.mailboxes.get(m);
+    const dayCap = mailboxDailyCap(box?.daily_send_cap);
+    const tz = mailboxZone(box?.owner_tz, S.settings.default_time_zone);
+    const day = localDay(tz, input.now);
+    const today = (S.mbxDay.get(m) ?? []).filter((r) => {
+      const t = ms(r.at);
+      return t != null && t < day.end.getTime() && (r.status !== 'Sent' || t >= day.start.getTime()) && S.ahead(c, r);
+    });
+    if (today.length + (B.batchMbx.get(m) ?? 0) >= dayCap) {
+      return defer('mailbox_cap', after(now, day.end.getTime()), `The mailbox ${String(box?.email_address ?? '')} reached its daily limit of ${dayCap} emails (${tz}).`);
     }
   }
 
@@ -551,7 +601,14 @@ function confirmationTrigger(r: Row): boolean {
 
 function suppressionWords(reason: string): string {
   return ({ HardBounce: 'hard bounce', RepeatedSoftBounce: 'repeated soft bounces', Complaint: 'spam complaint', Manual: 'added by hand',
-    Invalid: 'invalid address' } as Record<string, string>)[reason] ?? reason;
+    Invalid: 'invalid address', Erased: 'erased on request' } as Record<string, string>)[reason] ?? reason;
+}
+
+/** Phase 8 (#39): the local part is the domain's FromLocalPart or one of its AllowedSenders. */
+function senderAllowed(d: Row, lp: string): boolean {
+  const list = [String(d.from_local_part || 'hello'), ...(Array.isArray(d.allowed_senders) ? d.allowed_senders : [])
+    .map((a: unknown) => (a && typeof a === 'object' ? String((a as { localPart?: unknown }).localPart ?? '') : ''))];
+  return list.some((x) => lower(x) === lp);
 }
 
 function warmupLimit(domain: Row, dayStart: number): number | null {
@@ -579,6 +636,7 @@ const MARKETING_ORIGINS = ['Broadcast', 'Sequence', 'Journey'];
 const SUPPRESSION_WORDS: Record<string, string> = {
   Stop: 'the person replied STOP', CarrierInvalid: 'the carrier says the number is invalid', Landline: 'the number is a landline',
   CarrierBlocked: 'the carrier blocked texts to it', Manual: 'added by hand',
+  Erased: 'erased on request',
 };
 const str = (v: unknown) => (typeof v === 'string' ? v : '');
 
@@ -836,7 +894,9 @@ function decideText(c: TextCand, S: TextShared, B: TextBatch): Outcome {
   if (reasons.includes('Stop')) return block('suppressed_stop', `${phone} replied STOP; only the person can turn texts back on, by replying START.`);
   const carrier = reasons.find((r) => CARRIER.has(r));
   if (carrier) return block('suppressed_carrier', `${phone} is suppressed: ${SUPPRESSION_WORDS[carrier]}.`);
-  if (reasons.includes('Manual')) return block('suppressed_manual', `${phone} is suppressed for texts (${SUPPRESSION_WORDS.Manual}).`);
+  // Manual, Erased and any later reason: a live suppression always blocks.
+  const other = reasons[0];
+  if (other) return block('suppressed_manual', `${phone} is suppressed for texts (${SUPPRESSION_WORDS[other] ?? other}).`);
 
   // 5. Consent per number: never default, never implied, never email consent. Keyword replies skip it.
   const lastInbound = (S.inboundAt.get(phone) ?? []).map((r) => ms(r.received_at)!).filter((t) => t <= now).reduce((a, t) => Math.max(a, t), -Infinity);
@@ -978,6 +1038,31 @@ function offsetMin(tz: string, t: number): number {
   const p = Object.fromEntries(fmt(tz)!.formatToParts(new Date(t)).map((x) => [x.type, x.value]));
   const wall = Date.UTC(+p.year!, +p.month! - 1, +p.day!, +p.hour! % 24, +p.minute!);
   return Math.round((wall - Math.floor(t / MIN) * MIN) / MIN);
+}
+/** The cap a mailbox sends at per day across all its sequences when none is set (Q2). */
+export const DEFAULT_MAILBOX_DAILY_CAP = 200;
+/** A mailbox's daily cap: its DailySendCap, or 200 when that is blank. */
+export function mailboxDailyCap(v: unknown): number {
+  const n = Number(v);
+  return v == null || !Number.isFinite(n) || n < 1 ? DEFAULT_MAILBOX_DAILY_CAP : Math.floor(n);
+}
+/** The zone a mailbox's day is counted in: its owner's, else the org default zone, else America/Chicago. */
+export function mailboxZone(ownerZone: unknown, orgDefault: unknown): string {
+  return zoneOr(typeof ownerZone === 'string' ? ownerZone : undefined, typeof orgDefault === 'string' ? orgDefault : undefined);
+}
+/** The calendar day containing `at` in time zone `tz` (an unknown zone falls back to America/Chicago), as UTC instants. */
+export function localDay(tz: string, at: Date): { start: Date; end: Date } {
+  const zone = zoneOr(tz, undefined);
+  const t = at.getTime();
+  const off = offsetMin(zone, t);
+  const day0 = Math.floor((Math.floor(t / MIN) + off) / 1440);
+  const edge = (d: number) => {
+    let u = (d * 1440 - off) * MIN;
+    const o2 = offsetMin(zone, u);
+    if (o2 !== off) u = (d * 1440 - o2) * MIN;
+    return new Date(u);
+  };
+  return { start: edge(day0), end: edge(day0 + 1) };
 }
 function parseWindow(v: unknown): SendWindow | null {
   if (!v || typeof v !== 'object') return null;

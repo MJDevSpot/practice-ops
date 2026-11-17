@@ -367,6 +367,24 @@ describe('matching, exits and signals', () => {
     expect((await sendRow(old.id)).replied_at).toBeNull();
   });
 
+  it('a text reply leaves an email-only (ExitRules onReply email) sequence running and exits a text one (6.F)', async () => {
+    const p = phone();
+    const cid = await contact(p);
+    const enrol = async (onReply: string, kind: 'Marketing' | 'Sales') => { // one live enrolment per contact and kind
+      const sq = await create(sys, 'Sequence', { Name: `Reply channel ${++seq}`, Kind: kind, Status: 'Active', ExitRules: { onReply } }, { system: true });
+      const [id] = await ledger.append(sys, 'Enrollment', [{
+        SequenceId: sq.Id, ContactId: cid, Kind: kind, Status: 'Active', StepNumber: 1, EnrolledAt: '2026-11-10T10:00:00Z', NextStepAt: '2026-11-14T10:00:00Z',
+      }]);
+      return id!;
+    };
+    const emailOnly = await enrol('email', 'Marketing');
+    const textOnly = await enrol('text', 'Sales');
+    await say(p, 'Thanks, got the text');
+    const st = async (id: string) => (await rows<Row>(db(), sql`select "status" from "enrollment" where "id" = ${id}`))[0]!.status;
+    expect(await st(emailOnly)).toBe('Active');
+    expect(await st(textOnly)).toBe('Exited');
+  });
+
   it('a keyword is not a reply: STOP does not exit by reply nor emit TextReply', async () => {
     const p = phone();
     const cid = await contact(p);

@@ -34,7 +34,7 @@ export default async function Marketing() {
     { href: '/marketing/templates', title: 'Templates', n: templates, note: 'Starting points to copy' },
     { href: '/marketing/audiences', title: 'Audiences', n: `${lists} lists, ${segments} segments`, note: 'Lists and rule-based segments' },
     { href: '/marketing/broadcasts', title: 'Broadcasts', n: broadcasts, note: 'One email to one audience' },
-    { href: '/marketing/sequences', title: 'Sequences', n: sequences, note: 'Emails over days or weeks' },
+    { href: '/marketing/sequences', title: 'Sales sequences', n: sequences, note: 'One-to-one follow-up for sales reps' },
     { href: '/marketing/campaigns', title: 'Campaigns', n: campaigns, note: 'Goals, budget and calendar' },
     { href: '/marketing/reports', title: 'Reports', n: `${sent} sent`, note: 'Results and skipped contacts' },
     { href: '/marketing/forms', title: 'Forms', n: forms, note: 'Sign-up and contact forms for the website' },
@@ -46,9 +46,17 @@ export default async function Marketing() {
     { href: '/marketing/attribution', title: 'Attribution', n: 'Campaign revenue', note: 'Spend, leads, deals and revenue by campaign' },
     { href: '/marketing/analytics', title: 'Analytics', n: 'Reports and dashboards', note: 'Build, save and share reports' },
   ];
+  const steps = [
+    { href: '/marketing/audiences', label: 'Build a segment', note: 'Who should hear from you' },
+    { href: '/marketing/emails', label: 'Write an email', note: 'Draft the message' },
+    { href: '/marketing/templates', label: 'Save it as a template', note: 'Reuse it next time' },
+    { href: '/marketing/journeys', label: 'Build a journey', note: 'A cadence of emails' },
+    { href: '/marketing/journeys', label: 'Add people', note: 'Enrol a segment or list' },
+    { href: '/marketing/journeys', label: 'Start it', note: 'Activate when ready' },
+  ];
   return (
     <>
-      <PageHeader eyebrow="Marketing" title="Marketing" lead="Write emails, choose who gets them, send, and see what happened." />
+      <PageHeader eyebrow="Marketing" title="Marketing" lead="Write emails, choose who gets them, send, and see what happened. A journey is a cadence of emails sent over days or weeks." />
       {domains === 0 && (
         <Card className="mb-6 flex items-start gap-3 border-gold p-4" role="status">
           <AlertTriangle className="mt-0.5 size-5 shrink-0 text-ink" aria-hidden />
@@ -59,6 +67,20 @@ export default async function Marketing() {
           </div>
         </Card>
       )}
+      <section aria-labelledby="start-here" className="mb-6">
+        <h2 id="start-here" className="mb-2 text-[17px] text-ink">Start here</h2>
+        <ol className="grid gap-2 sm:grid-cols-2 lg:grid-cols-6">
+          {steps.map((s, i) => (
+            <li key={s.label}>
+              <Link href={s.href} className="block h-full rounded-xl border border-rule p-3 hover:border-ink/40 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2">
+                <span className="num text-[13px] font-semibold text-ink-soft">Step {i + 1}</span>
+                <span className="block text-[15px] font-semibold text-ink">{s.label}</span>
+                <span className="block text-[13px] text-ink-soft">{s.note}</span>
+              </Link>
+            </li>
+          ))}
+        </ol>
+      </section>
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
         {cards.map((c) => (
           <Link key={c.href} href={c.href} className="group block rounded-xl focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2">

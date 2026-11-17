@@ -5,7 +5,7 @@ import { screenCtx } from '@/auth/session';
 import { OpsError, type Ctx } from '@/services';
 import {
   cancelBroadcastFor, confirmScheduleFor, createDraftFor, exemptCapFor, pauseBroadcastFor, recipientPageFor, resumeBroadcastFor, reviewBroadcastFor,
-  saveSetupFor, type DraftInput, type SetupInput,
+  saveExclusionsFor, saveSetupFor, type DraftInput, type ExclusionsInput, type SetupInput,
 } from './ops';
 
 type Result<T = unknown> = { ok: true; data: T } | { ok: false; error: { code: string; message: string; hint?: string } };
@@ -28,6 +28,10 @@ export async function createDraftAction(input: DraftInput) {
 }
 export async function saveSetupAction(id: string, patch: SetupInput) {
   return run((c) => saveSetupFor(c, id, patch));
+}
+/** Draft only: the lists and segments to leave out. */
+export async function saveExclusionsAction(id: string, input: ExclusionsInput) {
+  return run((c) => saveExclusionsFor(c, id, input));
 }
 /** Step one: nothing is scheduled. */
 export async function reviewAction(id: string) {

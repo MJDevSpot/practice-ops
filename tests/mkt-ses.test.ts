@@ -276,7 +276,7 @@ describe('sending domains', () => {
     expect(recs).toContainEqual(expect.objectContaining({ host: 'bounce.mail.example.com', type: 'MX', value: '10 feedback-smtp.us-east-1.amazonses.com' }));
     expect(recs).toContainEqual(expect.objectContaining({ host: 'bounce.mail.example.com', type: 'TXT', value: 'v=spf1 include:amazonses.com ~all' }));
     expect(recs.find((r) => r.host === '_dmarc.mail.example.com')!.value).toMatch(/^v=DMARC1; p=none; rua=mailto:/);
-    expect(recs).toContainEqual(expect.objectContaining({ host: 'example.com', type: 'TXT', value: expect.stringContaining('include:amazonses.com') }));
+    expect(recs).toContainEqual(expect.objectContaining({ host: 'example.com', type: 'TXT', purpose: 'Root SPF', value: expect.not.stringContaining('amazonses.com') }));
     expect(recs).toContainEqual(expect.objectContaining({ host: '_dmarc.example.com', type: 'TXT', value: expect.stringMatching(/^v=DMARC1; p=none/) }));
     expect(recs.every((r) => r.ok === false)).toBe(true);
     // tokens are deterministic per domain and differ between domains

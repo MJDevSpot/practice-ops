@@ -3,27 +3,30 @@
  * steps become Sends through the gate, manual steps become Tasks for the owner), exits (reply, company reply, meeting,
  * deal, goal, unsubscribe, bounce), pause, restart and step A/B. Step content is read when a step fires, so an edit
  * reaches only people who get to that step later. Sequences never call a provider except through deliver().
+ * P8.6: the engine runs sales sequences only. Marketing sequences (retired in Phase 7, #42) are kept as read-only history:
+ * every change to one is refused with MARKETING_SEQUENCES_RETIRED, and the tick never sends for a Marketing enrolment.
  */
 import { noteReplies } from './events';
+import { journeyExitSignal } from '../automation/exits';
 import { createHash } from 'node:crypto';
 import { sql, type SQL } from 'drizzle-orm';
 import { linkActivity } from '../crm/activity';
 import { rows, type Row } from '../db/client';
 import { canSend, gmailChannel, mailboxConfigured, syncConnection } from '../integrations/mailbox';
 import { deliver, type EmailChannel } from '../integrations/outbound';
-import { emailChannel } from '../integrations/ses';
 import { need, withTx, type Ctx } from '../platform/context';
 import { invalid, notFound, OpsError } from '../platform/errors';
 import { enqueue, register, schedule } from '../platform/jobs';
 import * as ledger from '../platform/ledger';
 import type { PermissionKey, Scope } from '../platform/permissions';
 import { audit, create, loadRaw, obj, registerWriteListener, update } from '../platform/records';
-import { evaluate } from './gate';
+import { evaluate, localDay, mailboxDailyCap, mailboxZone } from './gate';
 import { mergeForRecipient } from './merge';
 import { renderPlain } from './render';
-import { compileSegment } from './segments';
+import { compileSegment, compileSegmentChecked, validateRules } from './segments';
 import { queueTexts } from './sms-send';
 import { textSettingsRow } from './sms-setup';
+import { mergeDefaults, stepFallbackWarnings } from './tokens-catalog';
 import type { AbVariant, BlockReason, GateDecision, GateTicket, SequenceKind, StepInput } from './types';
 
 const MIN = 60_000;
@@ -57,10 +60,15 @@ const obj$ = (v: unknown): Record<string, unknown> => (v && typeof v === 'object
 
 // ── Permissions ──────────────────────────────────────────────────────────────────────────────────────
 
-/** Marketing: edit to change, send (human) to activate, enrol or restart. Sales: marketing.salesSequences for all. */
+/**
+ * Sales: marketing.salesSequences for every change. Marketing (retired, #42; read-only since P8.6): the marketing
+ * permission is checked first (edit to change, send to activate, enrol or restart), then every change is refused with
+ * MARKETING_SEQUENCES_RETIRED.
+ */
 function needFor(ctx: Ctx, kind: unknown, action: 'edit' | 'send'): void {
-  if (kind === 'Sales') need(ctx, 'marketing.salesSequences', 'use sales sequences');
-  else need(ctx, action === 'send' ? 'marketing.send' : 'marketing.edit', action === 'send' ? 'activate or enrol in marketing sequences' : 'edit marketing sequences');
+  if (kind === 'Sales') { need(ctx, 'marketing.salesSequences', 'use sales sequences'); return; }
+  need(ctx, action === 'send' ? 'marketing.send' : 'marketing.edit', action === 'send' ? 'activate or enrol in marketing sequences' : 'edit marketing sequences');
+  throw retired();
 }
 
 async function loadSequence(ctx: Ctx, id: string): Promise<Row> {
@@ -79,15 +87,43 @@ const activeSteps = (steps: Row[]) => steps.filter((s) => s.is_active !== false)
 
 // ── Sequences and steps ──────────────────────────────────────────────────────────────────────────────
 
-/** Creates a Draft sequence owned by the caller. Marketing needs marketing.edit; Sales needs marketing.salesSequences. */
-export async function createSequence(ctx: Ctx, input: { name: string; kind: SequenceKind; subscriptionTypeId?: string }): Promise<Row> {
+/** Which replies exit an enrolment: an email reply, a text reply, or either ('any', the default). */
+export type ReplyExitChannel = 'email' | 'text' | 'any';
+/** The shape of Sequence.ExitRules. */
+export interface SequenceExitRules { onReply?: ReplyExitChannel }
+const REPLY_CHANNELS: readonly ReplyExitChannel[] = ['email', 'text', 'any'];
+
+/** The reply channel a sequence's ExitRules exits on. Missing, legacy (`{ onReply: true }`) or unknown values are 'any'. */
+export function replyExitChannel(rules: unknown): ReplyExitChannel {
+  const v = rules && typeof rules === 'object' && !Array.isArray(rules) ? (rules as { onReply?: unknown }).onReply : undefined;
+  return REPLY_CHANNELS.includes(v as ReplyExitChannel) ? (v as ReplyExitChannel) : 'any';
+}
+
+/**
+ * #42 (ruling Q1): marketing sequences are retired, "leave to finish, convert nothing". VALIDATION with details.code
+ * MARKETING_SEQUENCES_RETIRED.
+ */
+function retired(): OpsError {
+  return new OpsError('VALIDATION', 'Marketing sequences are retired: marketing email over time is sent from journeys now.',
+    'Build a journey instead (Marketing, Journeys, Simple cadence); sales sequences from your own mailbox are unchanged.', { code: 'MARKETING_SEQUENCES_RETIRED' });
+}
+
+/**
+ * Creates a Draft sales sequence owned by the caller (needs marketing.salesSequences). Marketing is refused with
+ * MARKETING_SEQUENCES_RETIRED (#42): use a journey.
+ * `exitRules.onReply` ('email', 'text' or 'any'; default 'any') chooses which replies exit an enrolment.
+ */
+export async function createSequence(ctx: Ctx, input: { name: string; kind: SequenceKind; subscriptionTypeId?: string; exitRules?: SequenceExitRules }): Promise<Row> {
   if (input.kind !== 'Marketing' && input.kind !== 'Sales') throw invalid('A sequence is either Marketing or Sales.');
   needFor(ctx, input.kind, 'edit');
   const name = String(input.name ?? '').trim();
   if (!name) throw invalid('A sequence needs a name.');
+  const onReply = input.exitRules?.onReply;
+  if (onReply !== undefined && !REPLY_CHANNELS.includes(onReply)) throw invalid('Exit on reply must be email, text or any.', 'Choose which replies end the sequence for a contact.');
   return create(ctx, 'Sequence', {
     Name: name, Kind: input.kind, Status: 'Draft', OwnerId: ctx.actor.userId,
     ...(input.subscriptionTypeId ? { SubscriptionTypeId: input.subscriptionTypeId } : {}),
+    ...(onReply ? { ExitRules: { onReply } } : {}),
   }, SYS);
 }
 
@@ -107,7 +143,7 @@ async function checkTextStep(ctx: Ctx, templateId: unknown, label: string): Prom
 /**
  * Creates or replaces step `stepNumber`. Only while the sequence is Draft or Paused (VALIDATION "Pause the sequence to edit
  * it" otherwise). Steps are never deleted here: turn one off with isActive false. Content is read when the step fires.
- * An AutoText step needs texting Enabled and a Ready text template; it is allowed in Marketing and Sales sequences.
+ * An AutoText step needs texting Enabled and a Ready text template. A Marketing sequence is refused (MARKETING_SEQUENCES_RETIRED).
  */
 export async function saveStep(ctx: Ctx, sequenceId: string, step: StepInput | TextStepInput): Promise<Row> {
   const seq = await loadSequence(ctx, sequenceId);
@@ -123,18 +159,16 @@ export async function saveStep(ctx: Ctx, sequenceId: string, step: StepInput | T
   const text = step.type === 'AutoText';
   if (text) await checkTextStep(ctx, (step as TextStepInput).textTemplateId, `Step ${n}`);
   const mail = (text ? {} : step) as Partial<StepInput>;
-  if (step.type === 'AutoEmail') {
-    if (seq.Kind === 'Marketing') {
-      if (!step.emailId) throw invalid('An automatic email step in a marketing sequence needs an email.', 'Choose a marketing email for the step.');
-      const email = await loadRaw(ctx, obj('Email'), step.emailId, { unscoped: true });
-      if (!email) throw notFound('email', step.emailId);
-      if (email.Class !== 'Marketing') throw invalid('A marketing sequence can only send marketing emails.', 'Choose an email whose class is Marketing.');
-    } else if (!String(step.body ?? '').trim()) {
-      throw invalid('An automatic email step in a sales sequence needs a body.', 'Write the email text (Liquid merge fields are allowed).');
-    }
+  if (step.type === 'AutoEmail' && !String(step.body ?? '').trim()) {
+    throw invalid('An automatic email step in a sales sequence needs a body.', 'Write the email text (Liquid merge fields are allowed).');
   }
   const variants = mail.variants?.length ? checkVariants(mail.variants) : null;
-  return withTx(ctx, async (tx) => {
+  // Phase 7 (#36, R3): a token without a fallback in a sales step's own subject, body or variant subjects warns; it never blocks.
+  const warnings = step.type === 'AutoEmail' || step.type === 'ManualEmail'
+    ? stepFallbackWarnings({ subject: [mail.subject ?? '', ...(variants ?? []).map((v) => String((v as { subject?: unknown }).subject ?? ''))].join(' '), body: mail.body ?? '' },
+      await mergeDefaults(ctx))
+    : [];
+  const saved = await withTx(ctx, async (tx) => {
     const values: Row = {
       Type: step.type, DelayMinutes: delay, EmailId: mail.emailId ?? null, Subject: mail.subject ?? null, Body: mail.body ?? null,
       TaskTitle: mail.taskTitle ?? null, Variants: variants, IsActive: step.isActive ?? true,
@@ -145,6 +179,7 @@ export async function saveStep(ctx: Ctx, sequenceId: string, step: StepInput | T
     if (existing) return update(tx, 'SequenceStep', existing.id, values, SYS);
     return create(tx, 'SequenceStep', { Name: `${seq.Name} · step ${n}`, SequenceId: sequenceId, StepNumber: n, ...values }, SYS);
   });
+  return { ...saved, FallbackWarnings: warnings };
 }
 
 function checkVariants(vs: AbVariant[]): AbVariant[] {
@@ -178,8 +213,8 @@ export function assignVariant(enrollmentId: string, stepNumber: number, variants
 }
 
 /**
- * Draft or Paused → Active. Marketing needs marketing.send (human); every automatic email step must be complete, and every
- * text step needs texting Enabled and a Ready template.
+ * Draft or Paused → Active. Every automatic email step must have text, and every text step needs texting Enabled and a
+ * Ready template. A Marketing sequence (retired, #42) is refused with MARKETING_SEQUENCES_RETIRED (P8.6: always).
  */
 export async function activateSequence(ctx: Ctx, id: string): Promise<Row> {
   const seq = await loadSequence(ctx, id);
@@ -190,9 +225,7 @@ export async function activateSequence(ctx: Ctx, id: string): Promise<Row> {
   if (!steps.length) throw invalid('A sequence needs at least one active step before it can be activated.', 'Add a step with saveStep.');
   for (const s of steps) {
     if (s.type === 'AutoText') await checkTextStep(ctx, s.text_template_id, `Step ${s.step_number}`);
-    if (s.type !== 'AutoEmail') continue;
-    if (seq.Kind === 'Marketing' && !s.email_id) throw invalid(`Step ${s.step_number} has no email.`, 'Choose a marketing email for the step.');
-    if (seq.Kind === 'Sales' && !String(s.body ?? '').trim()) throw invalid(`Step ${s.step_number} has no text.`, 'Write the email text for the step.');
+    if (s.type === 'AutoEmail' && !String(s.body ?? '').trim()) throw invalid(`Step ${s.step_number} has no text.`, 'Write the email text for the step.');
   }
   return update(ctx, 'Sequence', id, { Status: 'Active' }, { ...SYS, action: 'Activate' });
 }
@@ -205,12 +238,33 @@ export async function pauseSequence(ctx: Ctx, id: string): Promise<Row> {
   return update(ctx, 'Sequence', id, { Status: 'Paused' }, { ...SYS, action: 'Pause' });
 }
 
+/**
+ * Sets when people leave a sequence on their own, beyond the exits that always apply (reply, meeting booked, deal
+ * created, unsubscribe, bounce). `goal` is a segment rule tree: a contact who matches it leaves with reason Goal at the
+ * next tick, which also keeps out anyone enrolled while already matching. Null clears it. `endForCompanyOnReply` ends
+ * the sequence for everyone at the same company when one of them replies. Allowed at any status: it only ever takes
+ * people out sooner. One audit event on the sequence.
+ */
+export async function setExitRules(ctx: Ctx, input: { sequenceId: string; goal?: unknown; endForCompanyOnReply?: boolean }): Promise<Row> {
+  const seq = await loadSequence(ctx, input.sequenceId);
+  needFor(ctx, seq.Kind, 'edit');
+  if (seq.Status === 'Archived') throw invalid('This sequence is archived and cannot be changed.');
+  const values: Row = {};
+  if (input.goal !== undefined) {
+    values.Goal = input.goal === null ? null : validateRules(input.goal);
+    if (values.Goal) await compileSegmentChecked(ctx, values.Goal as never); // refuses a rule that names a missing list or field
+  }
+  if (input.endForCompanyOnReply !== undefined) values.EndForCompanyOnReply = input.endForCompanyOnReply === true;
+  if (!Object.keys(values).length) return seq;
+  return update(ctx, 'Sequence', seq.Id as string, values, { ...SYS, action: 'SetExitRules' });
+}
+
 // ── Enrolment ────────────────────────────────────────────────────────────────────────────────────────
 
 /** The caller's own Connected mailbox: the one named, else their first that can send. NOT_FOUND for anyone else's. */
 async function ownMailbox(ctx: Ctx, mailboxConnectionId?: string): Promise<Row> {
   const found = await rows<Row>(ctx.db, sql`
-    select "id", "status", "granted_scopes", "email_address" from "mailbox_connection"
+    select "id", "status", "granted_scopes", "email_address", "daily_send_cap" from "mailbox_connection"
     where "user_id" = ${ctx.actor.userId} and not "is_deleted" ${mailboxConnectionId ? sql`and "id" = ${mailboxConnectionId}` : sql`and "status" = 'Connected'`}
     order by "created_date"`);
   const pick = found.find((m) => canSend({ Status: m.status, GrantedScopes: m.granted_scopes })) ?? found[0];
@@ -254,8 +308,9 @@ function nextFree(taken: number[], t: number, cap: number): number {
  * Enrols contacts: one Active or Paused enrolment per contact per kind (amendment 1), else skipped `already_in_sequence`.
  * Kind is copied from the sequence; a sequence with a text step also enrols contacts with a text number and no email.
  * Sales: the caller's own mailbox; first sends staggered by PaceMinutes and pushed past the rolling 24-hour MailboxDailyCap, counting sends already scheduled. Variants are assigned per step at enrolment.
+ * A Marketing sequence takes nobody (retired, #42: MARKETING_SEQUENCES_RETIRED).
  */
-export async function enroll(ctx: Ctx, input: { sequenceId: string; contactIds: string[]; mailboxConnectionId?: string; now?: Date }): Promise<{ enrolled: number; skipped: { contactId: string; reason: BlockReason }[] }> {
+export async function enroll(ctx: Ctx, input: { sequenceId: string; contactIds: string[]; mailboxConnectionId?: string; now?: Date }): Promise<{ enrolled: number; skipped: { contactId: string; reason: BlockReason; detail?: string }[] }> {
   const seq = await loadSequence(ctx, input.sequenceId);
   needFor(ctx, seq.Kind, 'send');
   if (seq.Status === 'Archived') throw invalid('This sequence is archived; nobody can be enrolled in it.');
@@ -263,19 +318,25 @@ export async function enroll(ctx: Ctx, input: { sequenceId: string; contactIds: 
   const steps = activeSteps(await stepsOf(ctx, input.sequenceId));
   const first = steps[0];
   if (!first) throw invalid('This sequence has no active steps yet.', 'Add a step before enrolling contacts.');
-  const kind = seq.Kind as SequenceKind;
-  const mailbox = kind === 'Sales' ? await ownMailbox(ctx, input.mailboxConnectionId) : null;
+  const kind: SequenceKind = 'Sales';
+  const mailbox = await ownMailbox(ctx, input.mailboxConnectionId);
   const contactIds = [...new Set((input.contactIds ?? []).filter((c) => typeof c === 'string' && c))];
-  const skipped: { contactId: string; reason: BlockReason }[] = [];
+  const skipped: { contactId: string; reason: BlockReason; detail?: string }[] = [];
   if (!contactIds.length) return { enrolled: 0, skipped };
 
   return withTx(ctx, async (tx) => {
     const found = new Map((await rows<{ id: string; email: string | null; text_number: string | null; is_deleted: boolean }>(tx.db, sql`
       select "id", "email", "text_number", "is_deleted" from "contact" where "id" in ${inList(contactIds)}`)).map((c) => [c.id, c]));
     const texts = steps.some((s) => s.type === 'AutoText');
-    const pace = kind === 'Sales' ? Math.max(0, Number(seq.PaceMinutes ?? 5)) * MIN : 0;
-    const cap = Math.max(1, Number(seq.MailboxDailyCap ?? 50));
-    const taken = mailbox && first.type === 'AutoEmail' ? await mailboxLoad(tx, mailbox.id as string, now) : null;
+    // Re-enrolment rule (B.9): Never skips a contact with any Completed or Exited enrolment in this sequence.
+    const finished = seq.ReEnrol === 'Never'
+      ? new Set((await rows<{ contact_id: string }>(tx.db, sql`select distinct "contact_id" from "enrollment"
+          where "sequence_id" = ${seq.Id as string} and "status" in ('Completed', 'Exited') and "contact_id" in ${inList(contactIds)}`)).map((r) => r.contact_id))
+      : new Set<string>();
+    const pace = Math.max(0, Number(seq.PaceMinutes ?? 5)) * MIN;
+    // The lower of the sequence's cap and the mailbox's daily cap (Q2); the gate enforces both at send time.
+    const cap = Math.max(1, Math.min(Number(seq.MailboxDailyCap ?? 50), mailboxDailyCap(mailbox.daily_send_cap)));
+    const taken = first.type === 'AutoEmail' ? await mailboxLoad(tx, mailbox.id as string, now) : null;
     const base = now.getTime() + Number(first.delay_minutes ?? 0) * MIN;
     const withVariants = steps.filter((s) => Array.isArray(s.variants) && (s.variants as unknown[]).length);
     let enrolled = 0;
@@ -284,11 +345,15 @@ export async function enroll(ctx: Ctx, input: { sequenceId: string; contactIds: 
       if (!c || c.is_deleted) { skipped.push({ contactId, reason: 'contact_deleted' }); continue; }
       // A sequence with text steps also takes a contact who has only a text number.
       if ((!c.email || !ADDRESS.test(c.email)) && !(texts && c.text_number)) { skipped.push({ contactId, reason: 'invalid_address' }); continue; }
+      if (finished.has(contactId)) {
+        skipped.push({ contactId, reason: 'already_in_sequence', detail: 'Finished this sequence before, and it is set to never enrol a contact again.' });
+        continue;
+      }
       let at = base + enrolled * pace;
       if (taken) { at = nextFree(taken, at, cap); }
       const [id] = await ledger.upsert(tx, 'Enrollment', [{
         SequenceId: seq.Id, ContactId: contactId, Kind: kind, Status: 'Active', StepNumber: first.step_number, NextStepAt: new Date(at).toISOString(),
-        MailboxConnectionId: mailbox?.id ?? null, EnrolledById: ctx.actor.userId, EnrolledAt: iso(now),
+        MailboxConnectionId: mailbox.id, EnrolledById: ctx.actor.userId, EnrolledAt: iso(now),
       }], ['ContactId', 'Kind'], [], { partial: true });
       if (!id) { skipped.push({ contactId, reason: 'already_in_sequence' }); continue; }
       if (taken) taken.push(at);
@@ -478,8 +543,9 @@ interface TickState { now: Date; synced: Set<string>; steps: Map<string, Row[]>;
 /**
  * Claims due Active enrolments in Active sequences (FOR UPDATE SKIP LOCKED, then leased), exits those matching the
  * sequence Goal, and runs each one's current step: AutoEmail → a Send (Origin Sequence, DedupeKey e:<enrolment>:<step>)
- * through the gate, merged and delivered (Sales checks for replies first and follows up on the same thread); ManualEmail,
- * Task and LinkedInTask → an open Task for the sequence owner. After the last step the enrolment is Completed.
+ * through the gate, merged and delivered from the owner's mailbox (replies are checked first; follow-ups stay on the same
+ * thread); ManualEmail, Task and LinkedInTask → an open Task for the sequence owner. After the last step the enrolment is
+ * Completed. A Marketing enrolment (retired; none live at P8.6) runs no step: it is ended Manual.
  */
 export async function tickSequences(ctx: Ctx, opts?: { now?: Date; limit?: number }): Promise<{ advanced: number; tasks: number; exited: number }> {
   const now = opts?.now ?? ctx.now;
@@ -553,6 +619,10 @@ async function advance(ctx: Ctx, state: TickState, e: Row, step: Row, extra: Row
 }
 
 async function runStep(ctx: Ctx, e: Row, state: TickState): Promise<void> {
+  if (e.kind !== 'Sales') {
+    state.result.exited += await exitRows(ctx, [e.id as string], 'Manual', state.now);
+    return;
+  }
   const steps = await stepsCached(ctx, state, e.sequence_id as string);
   const step = steps.find((s) => (s.step_number as number) >= (e.step_number as number));
   if (!step) {
@@ -576,7 +646,7 @@ async function mergeText(ctx: Ctx, e: Row, contact: Row, sender: Row | null, sub
     const to = typeof contact.Email === 'string' && ADDRESS.test(contact.Email) ? contact.Email : 'nobody@invalid.invalid';
     const m = await mergeForRecipient(ctx, {
       version: { Subject: subject, Text: text }, contact, sender,
-      send: { Id: key, ToAddress: to, Class: 'Operational', Channel: e.mailbox_connection_id ? 'Gmail' : 'Ses', MailboxConnectionId: e.mailbox_connection_id ?? null },
+      send: { Id: key, ToAddress: to, Class: 'Operational', Channel: 'Gmail', MailboxConnectionId: e.mailbox_connection_id ?? null },
     });
     return { subject: m.subject, text: m.text };
   } catch {
@@ -613,12 +683,6 @@ async function textStep(ctx: Ctx, e: Row, step: Row, state: TickState): Promise<
   await advance(ctx, state, e, step, send ? {} : { Variants: v }, due);
 }
 
-async function defaultDomainId(ctx: Ctx): Promise<string | null> {
-  const [d] = await rows<{ id: string }>(ctx.db, sql`select "id" from "sending_domain" where "purpose" = 'Sending' and "is_default" and not "is_deleted"
-    order by ("status" = 'Verified') desc, "created_date" limit 1`);
-  return d?.id ?? null;
-}
-
 const pascal = (r: Row): Row => {
   const out: Row = {};
   for (const [k, v] of Object.entries(r)) out[k.replace(/(^|_)([a-z])/g, (_m, _u, c: string) => c.toUpperCase())] = v;
@@ -627,15 +691,15 @@ const pascal = (r: Row): Row => {
 
 async function sendStep(ctx: Ctx, e: Row, step: Row, contact: Row, state: TickState): Promise<void> {
   const now = state.now;
-  const sales = e.kind === 'Sales';
   const mailboxId = (e.mailbox_connection_id as string | null) ?? null;
   const v = obj$(e.variants);
   const stepKey = String(step.step_number);
 
   // Replies first: a sales send never goes out after the contact has answered.
-  if (sales && mailboxId) {
+  if (mailboxId) {
     if (!state.synced.has(mailboxId)) { state.synced.add(mailboxId); await syncMailbox(ctx, mailboxId); }
-    if (await hasReply(ctx, e)) {
+    const [q] = await rows<{ r: unknown }>(ctx.db, sql`select "exit_rules" as "r" from "sequence" where "id" = ${e.sequence_id}`);
+    if (replyExitChannel(q?.r) !== 'text' && await hasReply(ctx, e)) { // an email reply; ExitRules onReply 'text' ignores it
       state.result.exited += await exitForReply(ctx, [e], now);
       return;
     }
@@ -649,16 +713,15 @@ async function sendStep(ctx: Ctx, e: Row, step: Row, contact: Row, state: TickSt
   const variants = Array.isArray(step.variants) ? (step.variants as AbVariant[]) : [];
   const variantKey = variants.length ? ((v[stepKey] as string | undefined) ?? assignVariant(e.id as string, step.step_number as number, variants)) : null;
   const variant = variantKey ? variants.find((x) => String(x.key) === variantKey) ?? null : null;
-  const email = !sales && step.email_id ? await loadRaw(ctx, obj('Email'), step.email_id as string, { unscoped: true }) : null;
   const restarts = Number(v.restarts ?? 0);
   const dedupe = `e:${e.id}:${step.step_number}${restarts ? `:r${restarts}` : ''}`;
 
   await ledger.upsert(ctx, 'Send', [{
     ContactId: e.contact_id, ToAddress: address, Origin: 'Sequence', EnrollmentId: e.id, StepNumber: step.step_number,
-    EmailId: email?.Id ?? null, EmailVersionId: variant?.emailVersionId ?? email?.CurrentVersionId ?? null, Variant: variantKey,
-    Class: 'Marketing', Channel: sales ? 'Gmail' : 'Ses', SubscriptionTypeId: (email?.SubscriptionTypeId as string | undefined) ?? e.seq_type_id ?? null,
-    SendingDomainId: sales ? null : await defaultDomainId(ctx), MailboxConnectionId: sales ? mailboxId : null, Status: 'Queued', ScheduledFor: iso(now),
-    ThreadId: sales ? e.thread_id ?? null : null, DedupeKey: dedupe,
+    EmailId: null, EmailVersionId: variant?.emailVersionId ?? null, Variant: variantKey,
+    Class: 'Marketing', Channel: 'Gmail', SubscriptionTypeId: e.seq_type_id ?? null,
+    SendingDomainId: null, MailboxConnectionId: mailboxId, Status: 'Queued', ScheduledFor: iso(now),
+    ThreadId: e.thread_id ?? null, DedupeKey: dedupe,
   }], ['DedupeKey']);
   const [send] = await rows<Row>(ctx.db, sql`select * from "send" where "dedupe_key" = ${dedupe} limit 1`);
   if (!send) throw new OpsError('INTERNAL', 'The sequence send could not be recorded.');
@@ -705,7 +768,7 @@ async function sendStep(ctx: Ctx, e: Row, step: Row, contact: Row, state: TickSt
 async function gateFor(ctx: Ctx, e: Row, step: Row, send: Row, address: string, now: Date): Promise<GateDecision> {
   const [decision] = await evaluate(ctx, [{
     source: { enrollmentId: e.id as string, stepNumber: step.step_number as number }, sendId: send.id as string, contactId: e.contact_id as string,
-    address, channel: e.kind === 'Sales' ? 'Gmail' : 'Ses', now,
+    address, channel: 'Gmail', now,
   }]);
   if (!decision) throw new OpsError('INTERNAL', 'The send gate returned no decision.');
   return decision;
@@ -737,7 +800,6 @@ async function deliverSend(ctx: Ctx, state: TickState, sendId: string, ticket?: 
     await ledger.update(ctx, 'Send', [sendId], { Status: 'Cancelled' });
     return;
   }
-  const sales = e.kind === 'Sales';
   const fail = (detail: string) => withTx(ctx, async (tx) => {
     await ledger.update(tx, 'Send', [sendId], { Status: 'Failed', BlockDetail: detail.slice(0, 500) });
     await advance(tx, state, e, step);
@@ -762,31 +824,20 @@ async function deliverSend(ctx: Ctx, state: TickState, sendId: string, ticket?: 
   const owner = (e.seq_owner as string) || ctx.actor.userId;
   const sender = await loadRaw(ctx, obj('User'), owner, { unscoped: true });
   if (!sender) return fail('The sequence owner no longer exists.');
-  let version: Row | null;
-  if (sales) {
-    const p = renderPlain(String(step.body ?? ''));
-    const subject = String(variant?.subject ?? step.subject ?? '') || (v.threadSubject ? `Re: ${String(v.threadSubject).replace(/^re:\s*/i, '')}` : '');
-    version = { Subject: subject, Html: p.html, Text: p.text, Links: p.links };
-  } else {
-    version = send.email_version_id ? await loadRaw(ctx, obj('EmailVersion'), send.email_version_id as string, { unscoped: true }) : null;
-  }
-  if (!version) return fail('The step\'s email has no approved version to send.');
+  const p = renderPlain(String(step.body ?? ''));
+  const subject = String(variant?.subject ?? step.subject ?? '') || (v.threadSubject ? `Re: ${String(v.threadSubject).replace(/^re:\s*/i, '')}` : '');
+  const version: Row = { Subject: subject, Html: p.html, Text: p.text, Links: p.links };
   const msg = await mergeForRecipient(ctx, {
     version, send: pascal(send), contact, sender, ...(variant ? { variant: { subject: variant.subject, fromName: variant.fromName } } : {}),
   });
-  let channel: EmailChannel;
   const mailboxId = send.mailbox_connection_id as string | null;
-  if (sales) {
-    const mctx = mailboxId ? await actAs(ctx, await mailboxOwner(ctx, mailboxId)) : null;
-    if (!mctx) return fail('The mailbox owner is inactive.');
-    channel = gmailChannel(mctx, mailboxId!);
-    if (e.thread_id) {
-      msg.threadId = e.thread_id as string;
-      const ref = await previousMessageId(ctx, e.id as string);
-      if (ref) msg.inReplyTo = ref;
-    }
-  } else {
-    channel = emailChannel();
+  const mctx = mailboxId ? await actAs(ctx, await mailboxOwner(ctx, mailboxId)) : null;
+  if (!mctx) return fail('The mailbox owner is inactive.');
+  const channel: EmailChannel = gmailChannel(mctx, mailboxId!);
+  if (e.thread_id) {
+    msg.threadId = e.thread_id as string;
+    const ref = await previousMessageId(ctx, e.id as string);
+    if (ref) msg.inReplyTo = ref;
   }
 
   let sent: { providerMessageId: string; threadId?: string; redirected: boolean };
@@ -797,12 +848,12 @@ async function deliverSend(ctx: Ctx, state: TickState, sendId: string, ticket?: 
     return fail(err.message);
   }
   const thread = sent.threadId ?? (e.thread_id as string | null) ?? null;
-  if (sales && !v.threadSubject) v.threadSubject = msg.subject;
+  if (!v.threadSubject) v.threadSubject = msg.subject;
   await withTx(ctx, async (tx) => {
     await ledger.update(tx, 'Send', [sendId], {
-      Status: 'Sent', SentAt: iso(now), ProviderMessageId: sent.providerMessageId, ThreadId: sales ? thread : null, Redirected: sent.redirected,
+      Status: 'Sent', SentAt: iso(now), ProviderMessageId: sent.providerMessageId, ThreadId: thread, Redirected: sent.redirected,
     });
-    await advance(tx, state, e, step, { Variants: v, ...(sales && thread && !e.thread_id ? { ThreadId: thread } : {}) });
+    await advance(tx, state, e, step, { Variants: v, ...(thread && !e.thread_id ? { ThreadId: thread } : {}) });
   });
 }
 
@@ -838,20 +889,30 @@ async function previousMessageId(ctx: Ctx, enrollmentId: string): Promise<string
  * Exits live (Active or Paused) enrolments: a reply (on the thread, or from a contact who enrolled before it) → Replied with
  * a task for the owner and, where EndForCompanyOnReply, CompanyReplied for colleagues at the same account in the same
  * sequence; a meeting → Booked; a deal created or moved → DealCreated. Idempotent: exited enrolments are left alone.
+ * A reply with a `channel` leaves alone enrolments whose sequence ExitRules.onReply names the other channel; with no
+ * channel, or onReply 'any' (the default), every live enrolment for the reply exits. The same signal also reaches
+ * journeys (`journeyExitSignal`, #42) in the same transaction; `exited` counts both. A reply's threadId and messageRefs
+ * (In-Reply-To and References ids, P8.5) let a Thread journey count only replies to its own sends.
  */
-export async function onCrmSignal(ctx: Ctx, signal: { kind: 'reply' | 'meeting' | 'deal'; contactIds: string[]; threadId?: string; at: Date }): Promise<{ exited: number }> {
+export async function onCrmSignal(ctx: Ctx, signal: { kind: 'reply' | 'meeting' | 'deal'; contactIds: string[]; threadId?: string; at: Date; channel?: 'email' | 'text'; messageRefs?: string[] }): Promise<{ exited: number }> {
   const contacts = [...new Set((signal.contactIds ?? []).filter((c) => typeof c === 'string' && c))];
   if (!contacts.length && !signal.threadId) return { exited: 0 };
   const at = signal.at instanceof Date && Number.isFinite(signal.at.getTime()) ? signal.at : ctx.now;
   return withTx(ctx, async (tx) => {
+    // #42 journeys; P8.5: the reply's thread lets a Thread journey match it to its own sends.
+    const j = (await journeyExitSignal(tx, { kind: signal.kind, contactIds: contacts, at, ...(signal.channel ? { channel: signal.channel } : {}),
+      ...(signal.kind === 'reply' && signal.threadId ? { threadId: signal.threadId } : {}),
+      ...(signal.kind === 'reply' && signal.messageRefs?.length ? { messageRefs: signal.messageRefs } : {}) })).exited;
     const byContact = contacts.length
       ? sql`(e."contact_id" in ${inList(contacts)} ${signal.kind === 'reply' ? sql`and e."enrolled_at" <= ${ts(at)}` : sql``})`
       : sql`false`;
     const byThread = signal.kind === 'reply' && signal.threadId ? sql`or e."thread_id" = ${signal.threadId}` : sql``;
-    const live = await rows<Row>(tx.db, sql`select e.* from "enrollment" e where e."status" in ('Active', 'Paused') and (${byContact} ${byThread})`);
-    if (!live.length) return { exited: 0 };
-    if (signal.kind === 'reply') return { exited: await exitForReply(tx, live, at) };
-    return { exited: await exitRows(tx, live.map((e) => e.id as string), signal.kind === 'meeting' ? 'Booked' : 'DealCreated', at) };
+    const other = signal.kind === 'reply' && signal.channel ? (signal.channel === 'email' ? 'text' : 'email') : null;
+    const byChannel = other ? sql`and not exists (select 1 from "sequence" q where q."id" = e."sequence_id" and q."exit_rules"->>'onReply' = ${other})` : sql``;
+    const live = await rows<Row>(tx.db, sql`select e.* from "enrollment" e where e."status" in ('Active', 'Paused') and (${byContact} ${byThread}) ${byChannel}`);
+    if (!live.length) return { exited: j };
+    if (signal.kind === 'reply') return { exited: j + await exitForReply(tx, live, at) };
+    return { exited: j + await exitRows(tx, live.map((e) => e.id as string), signal.kind === 'meeting' ? 'Booked' : 'DealCreated', at) };
   });
 }
 
@@ -870,7 +931,13 @@ registerWriteListener(async (ctx, e) => {
     payload = { object: 'DealContact', id: e.id }; key = e.id;
   }
   if (!payload) return;
-  const [live] = await rows(ctx.db, sql`select 1 from "enrollment" where "status" in ('Active', 'Paused') limit 1`);
+  // A live enrolment, or a run of a journey with an exit switched on (#42) that is live or Completed with a send still
+  // Queued (the exit cancels that send), wants the signal.
+  const [live] = await rows(ctx.db, sql`select 1 from "enrollment" where "status" in ('Active', 'Paused')
+    union all select 1 from "automation_run" r join "automation" a on a."id" = r."automation_id"
+      where (r."status" in ('Active', 'Waiting')
+          or (r."status" = 'Completed' and exists (select 1 from "send" s where s."automation_run_id" = r."id" and s."status" = 'Queued')))
+        and jsonb_typeof(a."exits") = 'object' limit 1`);
   if (!live) return;
   await enqueue(ctx, SIGNAL_JOB, payload, { dedupeKey: `mkt.signal:${payload.object}:${key}` });
 });
@@ -878,7 +945,7 @@ registerWriteListener(async (ctx, e) => {
 register<{ object: string; id: string }>(SIGNAL_JOB, async (ctx, p) => {
   if (!p?.id) return;
   if (p.object === 'Activity') {
-    const [a] = await rows<Row>(ctx.db, sql`select "id", "type", "direction", "from_address", "external_thread_id", "start_at", "created_date"
+    const [a] = await rows<Row>(ctx.db, sql`select "id", "type", "direction", "from_address", "external_thread_id", "in_reply_to", "start_at", "created_date"
       from "activity" where "id" = ${p.id} and not "is_deleted"`);
     if (!a) return;
     const linked = await rows<{ id: string }>(ctx.db, sql`select "target_id" as "id" from "activity_link"
@@ -891,7 +958,9 @@ register<{ object: string; id: string }>(SIGNAL_JOB, async (ctx, p) => {
     }
     const at = new Date((a.start_at ?? a.created_date) as string);
     await noteReplies(ctx, ids, at); // broadcast and marketing sends get RepliedAt (PM fix found by 2.16)
-    await onCrmSignal(ctx, { kind: 'reply', contactIds: ids, at, ...(a.external_thread_id ? { threadId: a.external_thread_id as string } : {}) });
+    const refs = typeof a.in_reply_to === 'string' ? a.in_reply_to.split(' ').filter(Boolean) : []; // P8.5: In-Reply-To and References
+    await onCrmSignal(ctx, { kind: 'reply', channel: 'email', contactIds: ids, at, ...(a.external_thread_id ? { threadId: a.external_thread_id as string } : {}),
+      ...(refs.length ? { messageRefs: refs } : {}) });
     return;
   }
   const dealId = p.object === 'DealContact'
@@ -922,3 +991,137 @@ register(REPLY_POLL_JOB, async (ctx) => {
 
 schedule(TICK_JOB, 1, TICK_JOB);
 schedule(REPLY_POLL_JOB, 1, REPLY_POLL_JOB);
+
+// ── Sales sequence settings (Phase 7, #33 and Q2) ───────────────────────────────────────────────────
+
+const intIn = (v: unknown, lo: number, hi: number, what: string, hint: string): number => {
+  if (typeof v !== 'number' || !Number.isInteger(v) || v < lo || v > hi) throw invalid(`${what} must be a whole number from ${lo} to ${hi}.`, hint);
+  return v;
+};
+
+function checkWindow(w: unknown): { days: number[]; startMinute: number; endMinute: number } {
+  if (!w || typeof w !== 'object' || Array.isArray(w)) throw invalid('The send window needs days, a start and an end.');
+  const x = w as { days?: unknown; startMinute?: unknown; endMinute?: unknown };
+  if (!Array.isArray(x.days) || !x.days.length) throw invalid('The send window needs at least one day.', 'Pick the weekdays sends may go out on.');
+  const days = [...new Set(x.days.map((d) => intIn(d, 1, 7, 'A send window day', 'Use 1 for Monday through 7 for Sunday.')))].sort((a, b) => a - b);
+  const startMinute = intIn(x.startMinute, 0, 1439, 'The window start', 'Give minutes after midnight, 0 to 1439.');
+  const endMinute = intIn(x.endMinute, 0, 1439, 'The window end', 'Give minutes after midnight, 0 to 1439.');
+  if (startMinute === endMinute) throw invalid('The send window starts and ends at the same time.', 'Clear the window to allow any time.');
+  return { days, startMinute, endMinute };
+}
+
+/** A sales sequence the caller may change: marketing.salesSequences, Kind Sales, not archived. */
+async function salesSequenceFor(ctx: Ctx, id: string): Promise<Row> {
+  const seq = await loadSequence(ctx, id);
+  need(ctx, 'marketing.salesSequences', 'change sales sequence settings');
+  if (seq.Kind !== 'Sales') throw invalid('These settings apply to sales sequences only.', 'Marketing sequences are retired; use a journey instead.');
+  if (seq.Status === 'Archived') throw invalid('This sequence is archived and cannot be changed.');
+  return seq;
+}
+
+/**
+ * Changes a sales sequence's settings (#33): the send window (days 1 Monday to 7 Sunday, minutes after midnight in the
+ * contact's time zone; null clears it), the sequence's daily cap, the pace between enrolments in minutes and its
+ * campaign (null clears it). Omitted settings stay as they are. Needs marketing.salesSequences; a Marketing sequence is
+ * refused. The mailbox's own daily cap still applies: the lower of the two binds. One audit event on the sequence.
+ * reEnrol: 'Never' stops enroll taking a contact who finished or exited this sequence; 'AfterEnd' (or blank) allows it.
+ */
+export async function updateSequenceSettings(ctx: Ctx, input: { sequenceId: string; sendWindow?: { days: number[]; startMinute: number; endMinute: number } | null;
+  mailboxDailyCap?: number; paceMinutes?: number; campaignId?: string | null; reEnrol?: 'Never' | 'AfterEnd' }): Promise<Row> {
+  const seq = await salesSequenceFor(ctx, input.sequenceId);
+  const values: Row = {};
+  if (input.reEnrol !== undefined) {
+    if (input.reEnrol !== 'Never' && input.reEnrol !== 'AfterEnd') throw invalid('The re-enrolment rule must be "Never" or "AfterEnd".', 'Pick Never, or After it ends.');
+    values.ReEnrol = input.reEnrol;
+  }
+  if (input.sendWindow !== undefined) values.SendWindow = input.sendWindow === null ? null : checkWindow(input.sendWindow);
+  if (input.mailboxDailyCap !== undefined) values.MailboxDailyCap = intIn(input.mailboxDailyCap, 1, 2000, 'The daily cap', 'Gmail allows at most 2,000 a day.');
+  if (input.paceMinutes !== undefined) values.PaceMinutes = intIn(input.paceMinutes, 0, 1440, 'The pace', 'Give the minutes between enrolments, 0 to 1440.');
+  if (input.campaignId !== undefined) {
+    if (input.campaignId === null) values.CampaignId = null;
+    else {
+      const c = typeof input.campaignId === 'string' && input.campaignId ? await loadRaw(ctx, obj('Campaign'), input.campaignId, { unscoped: true }) : null;
+      if (!c || c.IsDeleted === true) throw notFound('campaign', String(input.campaignId));
+      values.CampaignId = c.Id;
+    }
+  }
+  if (!Object.keys(values).length) return seq;
+  return update(ctx, 'Sequence', seq.Id as string, values, { ...SYS, action: 'UpdateSettings' });
+}
+
+/** A mailbox the caller may cap: their own (with marketing.salesSequences), or any with marketing.configure. */
+async function cappableMailbox(ctx: Ctx, id: string): Promise<Row> {
+  const g = ctx.actor.grants;
+  if (!g.has('marketing.configure') && !g.has('marketing.salesSequences')) need(ctx, 'marketing.salesSequences', 'change a mailbox daily cap');
+  const [m] = typeof id === 'string' && id ? await rows<Row>(ctx.db, sql`
+    select "id", "user_id" from "mailbox_connection" where "id" = ${id} and not "is_deleted"`) : [];
+  if (!m || (m.user_id !== ctx.actor.userId && !g.has('marketing.configure'))) throw notFound('mailbox', String(id));
+  return m;
+}
+
+/**
+ * Sets how many sequence emails a mailbox sends per day across all its sequences, counted for the day in the mailbox
+ * owner's time zone (Q2; blank means 200). Allowed for the mailbox owner holding marketing.salesSequences, or anyone with
+ * marketing.configure; anyone else gets NOT_FOUND. Whole numbers 1 to 2,000. Audited on the mailbox.
+ */
+export async function setMailboxDailyCap(ctx: Ctx, input: { mailboxConnectionId: string; dailySendCap: number }): Promise<Row> {
+  const m = await cappableMailbox(ctx, input.mailboxConnectionId);
+  const cap = intIn(input.dailySendCap, 1, 2000, 'The mailbox daily cap', 'Gmail allows at most 2,000 a day.');
+  const r = await update(ctx, 'MailboxConnection', m.id as string, { DailySendCap: cap }, { ...SYS, action: 'SetDailySendCap' });
+  return { Id: r.Id, EmailAddress: r.EmailAddress, DailySendCap: r.DailySendCap };
+}
+
+/** One mailbox as the settings section shows it. `binding` names the cap that limits sends; 'equal' when they match. */
+export interface MailboxCapView {
+  id: string; emailAddress: string; ownedByMe: boolean; dailySendCap: number; timeZone: string; sentToday: number;
+  limit: number; binding: 'mailbox' | 'sequence' | 'equal'; canChange: boolean;
+}
+
+/** A sales sequence's settings as the screen shows them. */
+export interface SequenceSettingsView {
+  sequenceId: string; sendWindow: { days: number[]; startMinute: number; endMinute: number } | null; sequenceCap: number; paceMinutes: number;
+  campaignId: string | null; reEnrol: string; mailboxes: MailboxCapView[];
+}
+
+/**
+ * A sales sequence's settings with both caps: the sequence's, and for each mailbox it sends from (the caller's own,
+ * plus any with live enrolments in it) the mailbox's daily cap, today's sends in the owner's time zone and which cap binds.
+ */
+export async function sequenceSettingsView(ctx: Ctx, sequenceId: string): Promise<SequenceSettingsView> {
+  const seq = await loadSequence(ctx, sequenceId);
+  need(ctx, 'marketing.salesSequences', 'see sales sequence settings');
+  if (seq.Kind !== 'Sales') throw invalid('These settings apply to sales sequences only.');
+  const sequenceCap = Math.max(1, Number(seq.MailboxDailyCap ?? 50));
+  const boxes = await rows<Row>(ctx.db, sql`
+    select m."id", m."email_address", m."user_id", m."daily_send_cap", u."time_zone" from "mailbox_connection" m
+    left join "app_user" u on u."id" = m."user_id"
+    where not m."is_deleted" and (m."user_id" = ${ctx.actor.userId} or m."id" in (select "mailbox_connection_id" from "enrollment"
+      where "sequence_id" = ${seq.Id as string} and "status" in ('Active', 'Paused') and "mailbox_connection_id" is not null))
+    order by m."email_address"`);
+  const configure = ctx.actor.grants.has('marketing.configure');
+  const [settings] = await rows<{ tz: string | null }>(ctx.db, sql`select "default_time_zone" as "tz" from "marketing_settings" where "name" = 'default' and not "is_deleted" limit 1`);
+  const mailboxes: MailboxCapView[] = [];
+  for (const b of boxes) {
+    const tz = mailboxZone(b.time_zone, settings?.tz); // the same zone the gate counts the day in
+    const day = localDay(tz, ctx.now);
+    // The gate's count: Sent today, plus Queued and Sending rows due before the day ends (gate.ts mbxDay).
+    const [c] = await rows<{ n: number }>(ctx.db, sql`select count(*)::int as "n" from (
+      select case when "status" = 'Sent' then "sent_at" when "status" = 'Sending' then coalesce("sending_at", "scheduled_for", "created_date")
+          else coalesce("scheduled_for", "created_date") end as "at", "status"
+      from "send" where "mailbox_connection_id" = ${b.id as string}
+        and (("status" = 'Sent' and "sent_at" > ${ts(new Date(ctx.now.getTime() - DAY))}) or "status" in ('Queued', 'Sending'))) t
+      where "at" < ${ts(day.end)} and ("status" <> 'Sent' or "at" >= ${ts(day.start)})`);
+    const dailySendCap = mailboxDailyCap(b.daily_send_cap);
+    const mine = b.user_id === ctx.actor.userId;
+    mailboxes.push({
+      id: b.id as string, emailAddress: String(b.email_address), ownedByMe: mine, dailySendCap, timeZone: tz, sentToday: c?.n ?? 0,
+      limit: Math.min(dailySendCap, sequenceCap), binding: dailySendCap < sequenceCap ? 'mailbox' : dailySendCap > sequenceCap ? 'sequence' : 'equal',
+      canChange: mine || configure,
+    });
+  }
+  return {
+    sequenceId: seq.Id as string, sendWindow: (seq.SendWindow as SequenceSettingsView['sendWindow']) ?? null,
+    sequenceCap, paceMinutes: Number(seq.PaceMinutes ?? 5), campaignId: (seq.CampaignId as string | null) ?? null,
+    reEnrol: String(seq.ReEnrol ?? 'AfterEnd'), mailboxes,
+  };
+}

@@ -14,6 +14,7 @@ import { OBJECTS } from '../platform/objects';
 import * as rec from '../platform/records';
 import { hit } from '../public/ratelimit';
 import { consentState, recordConsent } from './consent';
+import { noteFormResponse } from './campaigns';
 import { formForRender, textConsentWording, validateFields } from './forms';
 import { identify } from './identity';
 import { addToList } from './lists';
@@ -236,8 +237,14 @@ async function recordSpam(db: Db, form: Row, meta: Meta, reason: SpamReason): Pr
   }
 }
 
-/** Emits form.submitted once per submission (dedupe key `form:<submissionId>`); call inside the writing transaction. */
+/**
+ * Emits form.submitted once per submission (dedupe key `form:<submissionId>`); call inside the writing transaction. A
+ * form tied to a campaign also makes the contact a member there, Responded with Source Form, in the same transaction
+ * (#40); a member already further along keeps their status and how they joined, so a replay changes nothing. That
+ * write runs in a savepoint: if it fails, the fill still commits and a job retries the membership (B.1b).
+ */
 export async function formSubmittedSignal(ctx: Ctx, form: Row, submissionId: string, contactId: string): Promise<void> {
+  if (typeof form.CampaignId === 'string' && form.CampaignId) await noteFormResponse(ctx, { campaignId: form.CampaignId, contactId });
   await emitSignal(ctx, {
     kind: 'form.submitted', subjectType: 'Contact', subjectId: contactId, contactId,
     payload: { formId: form.Id, formName: String(form.Name ?? '').slice(0, 200), submissionId }, dedupeKey: `form:${submissionId}`, at: ctx.now,
@@ -250,7 +257,11 @@ export async function applyFormActions(ctx: Ctx, form: Row, contactId: string): 
     try { await addToList(ctx, form.ListId, [contactId], 'Form'); } catch (e) { console.error('[submit] list add failed', (e as Error).message); }
   }
   if (typeof form.SequenceId === 'string' && form.SequenceId) {
-    try { await enroll(ctx, { sequenceId: form.SequenceId, contactIds: [contactId], now: ctx.now }); } catch (e) { console.error('[submit] enroll failed', (e as Error).message); }
+    try {
+      // Marketing sequences are retired (#42): a form still pointing at one enrols nobody and logs nothing; the journey on form.submitted is the path.
+      const [seq] = await rows<{ kind: string }>(ctx.db, sql`select "kind" from "sequence" where "id" = ${form.SequenceId}`);
+      if (seq && seq.kind !== 'Marketing') await enroll(ctx, { sequenceId: form.SequenceId, contactIds: [contactId], now: ctx.now });
+    } catch (e) { console.error('[submit] enroll failed', (e as Error).message); }
   }
 }
 

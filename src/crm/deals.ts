@@ -255,7 +255,7 @@ export async function dealHistory(ctx: Ctx, deal: string): Promise<Row[]> {
 
 export interface PanelTask { id: string; subject: string; dueDate: string | null; ownerId: string | null; ownerName: string | null }
 export type PanelItem =
-  | { kind: 'activity'; id: string; at: string; type: string; subject: string; status: string | null; snippet: string | null; ownerId: string | null; ownerName: string | null; source: string | null }
+  | { kind: 'activity'; id: string; at: string; type: string; subject: string; status: string | null; snippet: string | null; ownerId: string | null; ownerName: string | null; source: string | null; from: string | null; participants: string[]; direction: string | null }
   | { kind: 'stage'; id: string; at: string; from: string | null; to: string | null };
 export interface DealPanel {
   deal: Row & { StageName: string | null; OwnerName: string | null };
@@ -347,7 +347,8 @@ export async function dealPanel(ctx: Ctx, dealId: string): Promise<DealPanel> {
   }
   const activity: PanelItem[] = recent.map((i) => i.kind === 'stage'
     ? { kind: 'stage' as const, id: i.id, at: i.at, from: stageNames.get(i.record.FromStageId as string) ?? null, to: stageNames.get(i.record.ToStageId as string) ?? null }
-    : { kind: 'activity' as const, id: i.id, at: i.at, type: String(i.record.Type ?? ''), subject: String(i.record.Name ?? ''), status: text(i.record.Status), snippet: text(i.record.Body) ?? text(i.record.Snippet), ownerId: text(i.record.OwnerId), ownerName: person(i.record.OwnerId), source: text(i.record.Source) });
+    : { kind: 'activity' as const, id: i.id, at: i.at, type: String(i.record.Type ?? ''), subject: String(i.record.Name ?? ''), status: text(i.record.Status), snippet: text(i.record.Body) ?? text(i.record.Snippet), ownerId: text(i.record.OwnerId), ownerName: person(i.record.OwnerId), source: text(i.record.Source),
+      from: text(i.record.FromAddress), participants: Array.isArray(i.record.Participants) ? (i.record.Participants as unknown[]).map(String) : [], direction: text(i.record.Direction) });
 
   return {
     deal: { ...d, StageName: stage ? String(stage.Name) : null, OwnerName: person(d.OwnerId) },

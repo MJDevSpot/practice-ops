@@ -4,6 +4,7 @@ import { sql, type SQL } from 'drizzle-orm';
 import { registerTimelineSource, type TimelineItem } from '../crm/timeline';
 import { rows, type Db, type Row } from '../db/client';
 import { loadActor } from '../domain/access';
+import { mailboxZone } from '../marketing/gate';
 import { compileSegment } from '../marketing/segments';
 import type { SegmentRule } from '../marketing/types';
 import { has, need, withTx, type Ctx } from '../platform/context';
@@ -12,8 +13,9 @@ import { col } from '../platform/fields';
 import * as ledger from '../platform/ledger';
 import { OBJECTS } from '../platform/objects';
 import { PERMISSIONS, type PermissionKey } from '../platform/permissions';
-import { audit, canRead, get, obj, rowScope } from '../platform/records';
-import type { AutomationGraph, Step, StepType } from './types';
+import { audit, canRead, get, loadRaw, obj, rowScope } from '../platform/records';
+import { cancelQueuedSends, inWindow } from './exits';
+import type { AutomationGraph, Step, StepType, TriggerSpec } from './types';
 
 /** Executes one step for one run; returns the outcome and where to go next. */
 export type StepHandler = (ctx: Ctx, run: Row, step: Step, now: Date) => Promise<{ outcome: string; next?: string; wakeAt?: Date; detail?: string; sendId?: string; recordId?: string }>;
@@ -103,18 +105,46 @@ function missingGrant(actx: Ctx | null, step: Step, subjectType: string): string
   return p ? `${actx.actor.name} no longer has permission to ${PERMISSIONS[p].label.toLowerCase()}, so step "${step.id}" did not run.` : null;
 }
 
-/** Contacts of `contactIds` that are members of the automation's suppression list or segment. */
+const idArray = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string' && !!x) : []);
+
+/** The automation's suppression lists and segments: the single fields and the Phase 7 arrays, read together. */
+export function suppressionIds(a: Row): { lists: string[]; segments: string[] } {
+  const lists = [...new Set([...(a.suppression_list_id ? [a.suppression_list_id as string] : []), ...idArray(a.suppression_list_ids)])];
+  const segments = [...new Set([...(a.suppression_segment_id ? [a.suppression_segment_id as string] : []), ...idArray(a.suppression_segment_ids)])];
+  return { lists, segments };
+}
+
+/** Contacts of `contactIds` that are members of any of the automation's suppression lists or segments. */
 export async function suppressedSet(db: Db, a: Row, contactIds: string[]): Promise<Set<string>> {
-  if (!contactIds.length || (!a.suppression_list_id && !a.suppression_segment_id)) return new Set();
+  const { lists, segments } = suppressionIds(a);
+  if (!contactIds.length || (!lists.length && !segments.length)) return new Set();
   const arms: SQL[] = [];
-  if (a.suppression_list_id) {
-    arms.push(sql`select "contact_id" from "list_member" where "list_id" = ${a.suppression_list_id} and "removed_at" is null and "contact_id" = ${anyOf(contactIds)}`);
+  if (lists.length) {
+    arms.push(sql`select "contact_id" from "list_member" where "list_id" = ${anyOf(lists)} and "removed_at" is null and "contact_id" = ${anyOf(contactIds)}`);
   }
-  if (a.suppression_segment_id) {
-    arms.push(sql`select "contact_id" from "segment_member" where "segment_id" = ${a.suppression_segment_id} and "exited_at" is null and "contact_id" = ${anyOf(contactIds)}`);
+  if (segments.length) {
+    arms.push(sql`select "contact_id" from "segment_member" where "segment_id" = ${anyOf(segments)} and "exited_at" is null and "contact_id" = ${anyOf(contactIds)}`);
   }
   const found = await rows<{ contact_id: string }>(db, sql.join(arms, sql` union `));
   return new Set(found.map((r) => r.contact_id));
+}
+
+/** Segments whose entry starts the automation (segment.entered triggers). */
+function triggerSegments(a: Row): string[] {
+  const ts = Array.isArray(a.triggers) ? (a.triggers as TriggerSpec[]) : [];
+  return [...new Set(ts.filter((t) => t?.kind === 'segment.entered' && typeof t.segmentId === 'string').map((t) => t.segmentId!))];
+}
+
+/**
+ * Contacts of `contactIds` that no longer match a segment-triggered automation with LeaveWhenNoLongerMatching: not a current
+ * member of any segment its triggers name. Empty for every other automation.
+ */
+export async function noLongerMatchingSet(db: Db, a: Row, contactIds: string[]): Promise<Set<string>> {
+  const segs = triggerSegments(a);
+  if (a.leave_when_no_longer_matching !== true || !segs.length || !contactIds.length) return new Set();
+  const members = new Set((await rows<{ contact_id: string }>(db, sql`select "contact_id" from "segment_member"
+    where "segment_id" = ${anyOf(segs)} and "exited_at" is null and "contact_id" = ${anyOf(contactIds)}`)).map((r) => r.contact_id));
+  return new Set(contactIds.filter((c) => !members.has(c)));
 }
 
 /** Contacts of `contactIds` that match the automation's Goal, compiled with the activator's field visibility. A goal that no longer compiles is ignored. */
@@ -216,16 +246,57 @@ export async function startRuns(ctx: Ctx, a: Row, cands: Candidate[], now: Date,
   return { entered, skipped };
 }
 
-/** Starts runs for chosen subjects (human for Journeys with send steps); skipped subjects come back with a reason. */
-export async function enrolManually(ctx: Ctx, input: { automationId: string; subjectIds: string[]; now?: Date }): Promise<{ entered: number; skipped: { id: string; reason: string }[] }> {
+/** At most this many people are enrolled from one list or segment per call (R4: refused, never truncated). */
+export const ENROL_FROM_AUDIENCE_MAX = 2000;
+
+/**
+ * The subject ids one enrolment call names: the ids given, plus the current members of `listId` or `segmentId` (contacts
+ * not deleted; Contact automations only). A list or segment the caller cannot see is NOT_FOUND; one with more than 2,000
+ * members is refused with a plain message. Duplicates count once. Used by enrolManually and by the tool to count people.
+ */
+export async function enrolTargets(ctx: Ctx, input: { automationId: string; subjectIds?: string[]; listId?: string; segmentId?: string }): Promise<string[]> {
+  const given = (input.subjectIds ?? []).map(String).filter(Boolean);
+  if (!input.listId && !input.segmentId) return [...new Set(given)];
+  const auto = await get(ctx, 'Automation', input.automationId);
+  if (auto.SubjectType !== 'Contact') throw invalid(`"${String(auto.Name)}" runs on ${String(auto.SubjectType).toLowerCase()}s, so people cannot be enrolled from a list or segment.`);
+  const arms: { what: string; name: string; q: SQL }[] = [];
+  if (input.listId) {
+    const l = await get(ctx, 'List', input.listId);
+    arms.push({ what: 'list', name: String(l.Name ?? ''), q: sql`select m."contact_id" as "id" from "list_member" m join "contact" c on c."id" = m."contact_id"
+      where m."list_id" = ${l.Id} and m."removed_at" is null and not c."is_deleted"` });
+  }
+  if (input.segmentId) {
+    const g = await get(ctx, 'Segment', input.segmentId);
+    arms.push({ what: 'segment', name: String(g.Name ?? ''), q: sql`select m."contact_id" as "id" from "segment_member" m join "contact" c on c."id" = m."contact_id"
+      where m."segment_id" = ${g.Id} and m."exited_at" is null and not c."is_deleted"` });
+  }
+  const out = new Set(given);
+  for (const arm of arms) {
+    const [n] = await rows<{ n: number }>(ctx.db, sql`select count(distinct "id")::int as "n" from (${arm.q}) x`);
+    if ((n?.n ?? 0) > ENROL_FROM_AUDIENCE_MAX) {
+      throw invalid(`The ${arm.what} "${arm.name}" has ${(n!.n).toLocaleString('en-US')} people; at most 2,000 can be enrolled at once.`,
+        `Split the ${arm.what} into smaller ones, or start the journey from a segment trigger instead.`);
+    }
+    for (const r of await rows<{ id: string }>(ctx.db, arm.q)) out.add(r.id);
+  }
+  if (out.size > ENROL_FROM_AUDIENCE_MAX) throw invalid(`That is ${out.size.toLocaleString('en-US')} people; at most 2,000 can be enrolled at once.`, 'Enrol them in smaller groups.');
+  return [...out];
+}
+
+/**
+ * Starts runs for chosen subjects, or for the current members of a list or segment (at most 2,000 per call; human for
+ * Journeys with send steps at the tool). Entry policy and suppression apply as for any entry; skipped subjects come back
+ * with a reason.
+ */
+export async function enrolManually(ctx: Ctx, input: { automationId: string; subjectIds?: string[]; listId?: string; segmentId?: string; now?: Date }): Promise<{ entered: number; skipped: { id: string; reason: string }[] }> {
   need(ctx, 'automation.activate', 'enrol people in automations');
   const now = input.now ?? ctx.now;
   const auto = await get(ctx, 'Automation', input.automationId);
   if (auto.Status !== 'Active') throw invalid(`"${auto.Name}" is ${String(auto.Status).toLowerCase()}, so nobody can be enrolled.`, 'Activate or resume it first.');
   const [a] = await loadAutomations(ctx.db, { ids: [auto.Id as string] });
   const o = obj(a!.subject_type as string);
-  const ids = [...new Set(input.subjectIds.map(String))];
-  if (!canRead(ctx, o)) throw notFound(o.label.toLowerCase(), ids[0] ?? '');
+  if (!canRead(ctx, o)) throw notFound(o.label.toLowerCase(), (input.subjectIds ?? [])[0] ?? '');
+  const ids = await enrolTargets(ctx, { automationId: auto.Id as string, subjectIds: input.subjectIds, listId: input.listId, segmentId: input.segmentId });
   const contactCol = o.name === 'Contact' ? sql`"id"` : o.name === 'Deal' ? sql`"primary_contact_id"` : sql`null::text`;
   const found = ids.length ? await rows<{ id: string; contact_id: string | null }>(ctx.db, sql`select "id", ${contactCol} as "contact_id"
     from ${sql.raw(`"${o.table}"`)} where ${sql.join([sql`not "is_deleted"`, sql`"id" = ${anyOf(ids)}`, ...rowScope(ctx, o)], sql` and `)}`) : [];
@@ -349,23 +420,36 @@ export async function tickAutomations(ctx: Ctx, opts?: { now?: Date; limit?: num
     waitFor: (r.wait_for as Row | null) ?? null, steps: 0, done: false, patch: null,
   }));
   for (const s of states) touched.add(s.a.id as string);
+  /** Runs leaving with NoLongerMatching: their Queued sends are cancelled with the final patch. */
+  const leaving: string[] = [];
+  let orgZone: string | null | undefined;
+  const zoneFor = async (contactId: unknown): Promise<string> => {
+    if (orgZone === undefined) {
+      const [m] = await rows<{ tz: string | null }>(tctx.db, sql`select "default_time_zone" as "tz" from "marketing_settings" where "name" = 'default' and not "is_deleted" limit 1`);
+      orgZone = m?.tz ?? null;
+    }
+    const [c] = typeof contactId === 'string' ? await rows<{ tz: string | null }>(tctx.db, sql`select "time_zone" as "tz" from "contact" where "id" = ${contactId}`) : [];
+    return mailboxZone(c?.tz, orgZone);
+  };
 
   for (let round = 0; round < MAX_STEPS_PER_TICK; round++) {
     const live = states.filter((s) => !s.done);
     if (!live.length) break;
     // Log times rise by a millisecond per round so the step log reads in order.
     const at = new Date(now.getTime() + round);
-    // Suppression before each step; goal after each step (and before the first).
+    // Suppression and leave-when-no-longer-matching before each step; goal after each step (and before the first).
     const byAuto = new Map<string, RunState[]>();
     for (const s of live) byAuto.set(s.a.id as string, [...(byAuto.get(s.a.id as string) ?? []), s]);
     for (const [autId, list] of byAuto) {
       const a = autos.get(autId)!;
       const cids = list.map((s) => s.run.contact_id as string | null).filter((x): x is string => !!x);
       const supp = await suppressedSet(tctx.db, a, cids);
-      const goal = await goalSet(tctx, actxs.get(autId) ?? null, a, cids.filter((c) => !supp.has(c)));
+      const gone = await noLongerMatchingSet(tctx.db, a, cids.filter((c) => !supp.has(c)));
+      const goal = await goalSet(tctx, actxs.get(autId) ?? null, a, cids.filter((c) => !supp.has(c) && !gone.has(c)));
       for (const s of list) {
         const c = s.run.contact_id as string | null;
         if (c && supp.has(c)) { s.done = true; s.patch = exitPatch('Suppressed', now, { CurrentStepId: s.step }); }
+        else if (c && gone.has(c)) { s.done = true; s.patch = exitPatch('NoLongerMatching', now, { CurrentStepId: s.step }); leaving.push(s.run.id as string); }
         else if (c && goal.has(c)) { s.done = true; s.patch = exitPatch('Goal', now, { CurrentStepId: s.step }); }
       }
     }
@@ -397,6 +481,15 @@ export async function tickAutomations(ctx: Ctx, opts?: { now?: Date; limit?: num
       const blocked = missingGrant(actxs.get(st.a.id as string) ?? null, step, st.run.subject_type as string);
       const visit = waits && (l1 || resumed) ? 2 : 1;
       if (blocked) { newLogs.push({ st, step, visit, res: { outcome: 'Failed', final: 'Failed', detail: blocked } }); continue; }
+      // Window and pause dates (#42, R5: before the gate): a send step outside them waits, unlogged, so it runs once when it opens.
+      if ((step.type === 'send_email' || step.type === 'send_text') && (st.a.window != null || st.a.pause_dates != null)) {
+        const open = inWindow(st.a, now, await zoneFor(st.run.contact_id));
+        if (!open.ok) {
+          st.done = true;
+          st.patch = { Status: 'Waiting', CurrentStepId: step.id, WakeAt: iso(open.retryAt), WaitFor: null, Attempts: 0 };
+          continue;
+        }
+      }
       if (HANDLERS.has(step.type)) { custom.push({ st, step }); continue; }
       if (step.type === 'exit') newLogs.push({ st, step, visit: 1, res: { outcome: 'Done' } });
       else if (step.type === 'wait') {
@@ -483,14 +576,21 @@ export async function tickAutomations(ctx: Ctx, opts?: { now?: Date; limit?: num
   for (const s of states) if (!s.done) s.patch = { Status: 'Active', CurrentStepId: s.step, WakeAt: iso(now), WaitFor: null };
 
   const patches = new Map<string, Row>();
-  for (const s of states) {
-    if (!s.patch) continue;
-    patches.set(s.run.id as string, s.patch);
-    if (s.patch.Status === 'Completed') result.completed++;
-    else if (s.patch.Status === 'Exited') result.exited++;
-    else if (s.patch.Status === 'Failed') result.failed++;
+  for (const s of states) if (s.patch) patches.set(s.run.id as string, s.patch);
+  await withTx(tctx, async (tx) => {
+    // A run that ended while this tick held it (a journey exit, a person) keeps its end: its patch is dropped.
+    const ids = [...patches.keys()];
+    const still = new Set(ids.length ? (await rows<{ id: string }>(tx.db, sql`select "id" from "automation_run" where "id" = ${anyOf(ids)}
+      and "status" in ('Active', 'Waiting') order by "id" for update`)).map((r) => r.id) : []);
+    for (const id of ids) if (!still.has(id)) patches.delete(id);
+    await patchRuns(tx, patches);
+    await cancelQueuedSends(tx, leaving.filter((id) => patches.has(id)));
+  });
+  for (const p of patches.values()) {
+    if (p.Status === 'Completed') result.completed++;
+    else if (p.Status === 'Exited') result.exited++;
+    else if (p.Status === 'Failed') result.failed++;
   }
-  await patchRuns(tctx, patches);
   await refreshCounters(tctx.db, touched);
   return result;
 }
@@ -539,11 +639,13 @@ export async function exitRun(ctx: Ctx, runId: string, reason: string): Promise<
   });
 }
 
-/** A run's status and its step log in order, in plain words. */
+/** A run's status and its step log in order, in plain words. NOT_FOUND when the caller cannot see the run's subject (deleted subjects included). */
 export async function explainRun(ctx: Ctx, runId: string): Promise<{ status: string; steps: { stepId: string; outcome: string; detail: string; at: string }[] }> {
   need(ctx, 'automation.view', 'view automation runs');
   const [r] = await rows<Row>(ctx.db, sql`select * from "automation_run" where "id" = ${runId}`);
   if (!r) throw notFound('automation run', runId);
+  const subject = OBJECTS[String(r.subject_type)];
+  if (!subject || !canRead(ctx, subject) || !(await loadRaw(ctx, subject, String(r.subject_id), { deleted: true }))) throw notFound('automation run', runId);
   const logs = await rows<Row>(ctx.db, sql`select "step_id", "outcome", "detail", "version_number",
       to_char("occurred_at" at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') as "at"
     from "automation_step_log" where "run_id" = ${runId} order by "occurred_at", "id"`);

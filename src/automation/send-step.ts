@@ -4,6 +4,7 @@
  */
 import { sql } from 'drizzle-orm';
 import { rows, type Row } from '../db/client';
+import { noteCampaignActivity } from '../marketing/campaigns';
 import { evaluate } from '../marketing/gate';
 import { queueTexts } from '../marketing/sms-send';
 import type { Ctx } from '../platform/context';
@@ -15,9 +16,20 @@ import type { Step } from './types';
 const cap = (s: string, n = 1000) => (s.length > n ? s.slice(0, n) : s);
 
 /**
+ * #42 R5: exits are evaluated before the gate. A run that ended (a reply, meeting or deal exit, a person) after the tick
+ * claimed it sends nothing: the step is Skipped with the reason and no Send is created. Null while the run is live.
+ */
+async function endedRun(ctx: Ctx, runId: string): Promise<Awaited<ReturnType<StepHandler>> | null> {
+  const [r] = await rows<{ status: string; exit_reason: string | null }>(ctx.db, sql`select "status", "exit_reason" from "automation_run" where "id" = ${runId}`);
+  if (!r || r.status === 'Active' || r.status === 'Waiting') return null;
+  return { outcome: 'Skipped', detail: `The contact left the journey (${String(r.exit_reason ?? r.status)}) before this send, so nothing was sent.` };
+}
+
+/**
  * The send_email step for one run. Creates at most one Send per (run, entry, step) (DedupeKey `j:<run>:<entry>:<step>`) with
  * Origin Journey, gated with SendSource `{ automationRunId, stepId }`: a pass or a defer is Queued for `dispatchDue` to deliver,
  * a block is recorded as a Blocked Send and the step's outcome is Blocked with the reason (the run moves on). Contact subject only.
+ * When the automation has a campaign, a queued Send notes the contact Targeted in it (dispatch notes Sent), as broadcasts do.
  * A replay returns the existing Send. Never delivers.
  */
 export const sendEmailStep: StepHandler = async (ctx: Ctx, run: Row, step: Step, now: Date) => {
@@ -31,12 +43,14 @@ export const sendEmailStep: StepHandler = async (ctx: Ctx, run: Row, step: Step,
 
   const existing = await sendByKey(ctx, dedupe);
   if (existing) return result(existing);
+  const ended = await endedRun(ctx, runId);
+  if (ended) return ended;
 
   const [contact] = await rows<{ email: string | null }>(ctx.db, sql`select "email" from "contact" where "id" = ${run.ContactId}`);
   const address = contact?.email?.trim() ?? '';
   if (!address) return { outcome: 'Blocked', detail: 'invalid_address: The contact has no email address.' };
 
-  const [email] = await rows<Row>(ctx.db, sql`select "id", "class", "subscription_type_id", "current_version_id" from "email" where "id" = ${emailId}`);
+  const [email] = await rows<Row>(ctx.db, sql`select "id", "class", "subscription_type_id", "current_version_id", "sending_domain_id" from "email" where "id" = ${emailId}`);
   const [domain] = await rows<{ id: string }>(ctx.db, sql`select "id" from "sending_domain" where "purpose" = 'Sending' and not "is_deleted"
     order by coalesce("is_default", false) desc, "created_date" limit 1`);
   const [d] = await evaluate(ctx, [{ source: { automationRunId: runId, stepId: step.id }, contactId: run.ContactId, address, channel: 'Ses', now }]);
@@ -44,7 +58,7 @@ export const sendEmailStep: StepHandler = async (ctx: Ctx, run: Row, step: Step,
   const base: Row = {
     ContactId: run.ContactId, ToAddress: address, Origin: 'Journey', AutomationRunId: runId, AutomationStepId: step.id, EmailId: emailId,
     EmailVersionId: email?.current_version_id ?? null, Class: email?.class === 'Operational' ? 'Operational' : 'Marketing', Channel: 'Ses',
-    SubscriptionTypeId: email?.subscription_type_id ?? null, SendingDomainId: domain?.id ?? null, DedupeKey: dedupe,
+    SubscriptionTypeId: email?.subscription_type_id ?? null, SendingDomainId: email?.sending_domain_id || (domain?.id ?? null), DedupeKey: dedupe,
   };
   const row: Row = d!.outcome === 'block'
     ? { ...base, Status: 'Blocked', BlockReason: d!.reason, BlockDetail: cap(d!.detail) }
@@ -55,6 +69,12 @@ export const sendEmailStep: StepHandler = async (ctx: Ctx, run: Row, step: Step,
   await ledger.upsert(ctx, 'Send', [row], ['DedupeKey']);
   const send = await sendByKey(ctx, dedupe);
   if (!send) throw new OpsError('INTERNAL', 'The journey send could not be recorded.');
+  // As broadcasts do: a queued send to a contact makes them Targeted in the journey's campaign (dispatch moves them to Sent).
+  if (send.status === 'Queued') {
+    const [a] = await rows<{ c: string | null }>(ctx.db, sql`select a."campaign_id" as "c" from "automation_run" r
+      join "automation" a on a."id" = r."automation_id" where r."id" = ${runId}`);
+    if (a?.c) await noteCampaignActivity(ctx, { campaignId: a.c, contactIds: [run.ContactId], status: 'Targeted', source: 'Journey' });
+  }
   return result(send);
 };
 
@@ -91,6 +111,8 @@ export const sendTextStep: StepHandler = async (ctx: Ctx, run: Row, step: Step) 
 
   const existing = await sendByKey(ctx, dedupe);
   if (existing) return textResult(existing);
+  const ended = await endedRun(ctx, runId);
+  if (ended) return ended;
   const out = await queueTexts(ctx, { source: { automationRunId: runId, stepId: step.id }, contactIds: [contactId] });
   const send = await sendByKey(ctx, dedupe);
   if (send) return textResult(send);

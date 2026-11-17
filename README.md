@@ -25,3 +25,7 @@ Stack: Next.js, TypeScript, Postgres (PGlite locally), Clerk for sign-in. The ba
 sync (Google) and file storage are optional and stay off until their environment variables are set.
 
 This repository is generated; see `EDITION.md`.
+
+## Documentation
+
+The guide in [docs/guide](docs/guide/README.md) explains how the system works and why it was built this way: an overview, the architecture, the full data model, how operations, the CRM and marketing work, the build process, and the record of decisions.

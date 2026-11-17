@@ -45,6 +45,7 @@ export function BoardView({ view }: { view: BoardViewData }) {
 
   const [assignee, setAssignee] = useState('');
   const [label, setLabel] = useState('');
+  const [project, setProject] = useState('');
   const [active, setActive] = useState(view.columns[0]?.Id ?? '');
   const [openId, setOpenId] = useState<string | null>(null);
   const [showColumns, setShowColumns] = useState(false);
@@ -52,10 +53,11 @@ export function BoardView({ view }: { view: BoardViewData }) {
   const [dropAt, setDropAt] = useState<{ col: string; index: number } | null>(null);
   const activeId = cols.some((c) => c.Id === active) ? active : (cols[0]?.Id ?? '');
 
-  const filtering = !!assignee || !!label;
+  const filtering = !!assignee || !!label || !!project;
   const visible = (col: ColumnData) => col.cards.filter((c) => {
     if (assignee === '__none' ? c.AssigneeId : assignee && c.AssigneeId !== assignee) return false;
     if (label && !(c.Labels ?? []).includes(label)) return false;
+    if (project === '__none' ? c.links.some((l) => l.projectId) : project && !c.links.some((l) => l.projectId === project)) return false;
     return true;
   });
   const openCard = cols.flatMap((c) => c.cards).find((c) => c.Id === openId) ?? null;
@@ -122,7 +124,14 @@ export function BoardView({ view }: { view: BoardViewData }) {
             {view.labelOptions.map((l) => <option key={l} value={l}>{l}</option>)}
           </select>
         </label>
-        {filtering && <Button variant="ghost" size="sm" onClick={() => { setAssignee(''); setLabel(''); }}>Clear filters</Button>}
+        <label className="flex items-center gap-2">Project
+          <select value={project} onChange={(e) => setProject(e.target.value)} className={cx(FIELD, 'max-w-56')}>
+            <option value="">All</option>
+            <option value="__none">No project</option>
+            {view.projects.map((p) => <option key={p.Id} value={p.Id}>{p.Name}</option>)}
+          </select>
+        </label>
+        {filtering && <Button variant="ghost" size="sm" onClick={() => { setAssignee(''); setLabel(''); setProject(''); }}>Clear filters</Button>}
         {!canEdit && <span>You can look but not change cards.</span>}
       </div>
 
@@ -139,7 +148,7 @@ export function BoardView({ view }: { view: BoardViewData }) {
             <section
               key={col.Id}
               aria-label={col.Name}
-              className={cx('min-w-0 flex-col rounded-xl border border-rule bg-cloud-deep p-3 md:flex md:w-72 md:shrink-0', col.Id === activeId ? 'flex w-full' : 'hidden')}
+              className={cx('min-w-0 flex-col rounded-xl border border-rule bg-cloud-deep p-3 md:flex md:min-w-56 md:flex-1 md:basis-64', col.Id === activeId ? 'flex w-full' : 'hidden')}
             >
               <header className="mb-3 flex flex-wrap items-center gap-x-2 gap-y-1">
                 <h2 className="text-[16px] text-ink">{col.Name}</h2>

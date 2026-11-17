@@ -20,7 +20,7 @@ import { sql } from 'drizzle-orm';
 import { rows, type Row } from '../db/client';
 import { need, withTx, type Ctx } from '../platform/context';
 import { invalid, notFound, OpsError } from '../platform/errors';
-import { enqueue, register, systemCtx } from '../platform/jobs';
+import { enqueue, register, systemCtx, type JobInfo } from '../platform/jobs';
 import * as ledger from '../platform/ledger';
 import { get, registerWriteListener } from '../platform/records';
 import { withTokens } from './ads';
@@ -117,13 +117,16 @@ async function evidence(ctx: Ctx, contactId: string): Promise<Evidence> {
   if (!c) return { email: null, optedOut: false, emailConsented: false, clicks: [] };
   const sessions = await rows<{ click_ids: unknown; started_at: unknown }>(ctx.db, sql`select s."click_ids", s."started_at" from "web_session" s
     join "visitor" v on v."visitor_id" = s."visitor_id" where v."contact_id" = ${contactId} and s."click_ids" is not null and not coalesce(s."is_bot", false)`);
-  const subs = await rows<{ page_url: string | null; consent_given: boolean | null; submitted_at: unknown }>(ctx.db,
-    sql`select "page_url", "consent_given", "submitted_at" from "form_submission" where "contact_id" = ${contactId}`);
+  const subs = await rows<{ page_url: string | null; consent_given: boolean | null; submitted_at: unknown; channel: string | null }>(ctx.db,
+    // SR-15: only a submission that stands as an opt-in counts (an unconfirmed double opt-in, spam or a rejection never does).
+    sql`select "page_url", "consent_given", "submitted_at", "channel" from "form_submission" where "contact_id" = ${contactId} and "status" in ('Accepted', 'Confirmed')`);
   const clicks: Click[] = [];
   for (const s of sessions) for (const id of idsOf(s.click_ids, ms(s.started_at))) clicks.push({ ...id, consented: true });
   for (const s of subs) {
     const at = Number.isFinite(ms(s.submitted_at)) ? new Date(ms(s.submitted_at)) : ctx.now;
-    for (const id of idsOf(clickIdsFromUrl(s.page_url ?? '', at), at.getTime())) clicks.push({ ...id, consented: s.consent_given === true });
+    // SR-20: a browser (Hosted, Embed) posts its own page URL, so its ids prove nothing; only the signed Intake channel's count.
+    const counts = s.channel === 'Intake' && s.consent_given === true;
+    for (const id of idsOf(clickIdsFromUrl(s.page_url ?? '', at), at.getTime())) clicks.push({ ...id, consented: counts });
   }
   // Touches prove nothing by themselves: an id already traced to consent adds nothing; any other is unconsented.
   const consented = new Set(clicks.filter((x) => x.consented).map((x) => `${x.key}:${x.value}`));
@@ -223,33 +226,61 @@ const UPLOAD_COLS = sql`"id", "ad_account_id", "platform", "contact_id", "event"
 const cap = (s: string, n = 500) => s.slice(0, n);
 const errorText = (e: unknown) => cap(e instanceof OpsError ? e.message : 'The platform did not answer as expected.');
 
-/** Hashes keep 8 characters; long strings are capped. */
-function redact(v: unknown, depth = 0): unknown {
-  if (typeof v === 'string') return v.replace(/[0-9a-f]{64}/gi, (m) => m.slice(0, 8)).slice(0, 600);
+/** What a stored preview must never show: the full click id and the deal amount (SR-14; the amount lives only in Value). */
+interface Withheld { click?: string; cents?: number }
+const VALUE_KEYS = /^(value|valuecents|conversionvalue|amount)$/i;
+const HIDDEN = '[withheld]';
+const short = (id: string) => `${id.slice(0, 8)}…`;
+
+/** Hashes keep 8 characters, the click id keeps 8, any value field or copy of the amount is withheld; long strings are capped. */
+function redact(v: unknown, w: Withheld, depth = 0): unknown {
+  const amounts = w.cents === undefined ? [] : [w.cents, w.cents / 100];
+  if (typeof v === 'number') return amounts.includes(v) ? HIDDEN : v;
+  if (typeof v === 'string') {
+    let s = w.click && w.click.length > 8 ? v.split(w.click).join(short(w.click)) : v;
+    s = s.replace(/[0-9a-f]{64}/gi, (m) => m.slice(0, 8));
+    if (amounts.some((a) => s === String(a) || s === a.toFixed(2))) return HIDDEN;
+    return s.slice(0, 600);
+  }
   if (depth > 8 || v === null || typeof v !== 'object') return v;
-  if (Array.isArray(v)) return v.slice(0, 20).map((x) => redact(x, depth + 1));
-  return Object.fromEntries(Object.entries(v as Record<string, unknown>).map(([k, x]) => [k, redact(x, depth + 1)]));
+  if (Array.isArray(v)) return v.slice(0, 20).map((x) => redact(x, w, depth + 1));
+  return Object.fromEntries(Object.entries(v as Record<string, unknown>).map(([k, x]) => [k, VALUE_KEYS.test(k) && x !== undefined && x !== null ? HIDDEN : redact(x, w, depth + 1)]));
 }
 
 function preview(adapter: ReturnType<typeof adAdapter>, accountExternalId: string, input: ConversionInput, clickKey: string | null): unknown {
   const built = adapter.buildConversions(accountExternalId, [input]);
-  const full = { url: cap(built.url, 300), body: redact(built.body) };
-  if (Buffer.byteLength(JSON.stringify(full)) <= PREVIEW_MAX_BYTES) return full;
   const click = clickKey ? (input.clickIds as unknown as Record<string, string>)[clickKey] : undefined;
+  const w: Withheld = { click, cents: input.valueCents };
+  const full = { url: cap(built.url, 300), body: redact(built.body, w) };
+  if (Buffer.byteLength(JSON.stringify(full)) <= PREVIEW_MAX_BYTES) return full;
   return {
     url: cap(built.url, 300), action: cap(input.action, 200), occurredAt: input.occurredAt.toISOString(), clickIdType: clickKey,
-    clickId: click ? cap(click, 100) : undefined, emailSha256: input.emailSha256?.slice(0, 8), valueCents: input.valueCents, currency: input.currency, consent: input.consent,
+    clickId: click ? short(click) : undefined, emailSha256: input.emailSha256?.slice(0, 8), value: input.valueCents === undefined ? undefined : HIDDEN,
+    currency: input.currency, consent: input.consent,
   };
 }
 
 interface Counts { sent: number; dryRun: number; failed: number }
+interface Ready { row: UploadRow; input: ConversionInput; clickKey: string | null; preview: unknown }
+interface Live { accountId: string; externalId: string; adapter: ReturnType<typeof adAdapter>; items: Ready[] }
 
-/** Re-checks, builds, and dry-runs or sends the given (locked) rows, grouped per account. */
-async function processRows(ctx: Ctx, list: UploadRow[], counts: Counts): Promise<void> {
+/** A Sending row older than this many minutes may be claimed again and re-sent with the same UploadKey (platforms dedupe on it). */
+export const SENDING_TIMEOUT_MINUTES = 15;
+const TIMEOUT_MS = SENDING_TIMEOUT_MINUTES * 60_000;
+/** Upload ids per ads.convert.send job. */
+const SEND_JOB_CHUNK = 500;
+const LOST = 'The answer to the last attempt was lost and every attempt is used; this upload is not sent again.';
+
+/**
+ * Re-checks the given (locked) rows per account: Skipped, NotMapped, Failed (no adapter) and DryRun outcomes are written
+ * here, on ctx. Returns what would really go to a platform. Consent is checked again every time this runs.
+ */
+async function prepare(ctx: Ctx, list: UploadRow[], counts: Counts): Promise<Live[]> {
   const byAccount = new Map<string, UploadRow[]>();
   for (const r of list) byAccount.set(r.ad_account_id, [...(byAccount.get(r.ad_account_id) ?? []), r]);
   const now = ctx.now.toISOString();
   const evs = new Map<string, Evidence>();
+  const live: Live[] = [];
   for (const [accountId, group] of byAccount) {
     const [a] = await rows<AccountRow>(ctx.db, sql`select ${ACCOUNT_COLS} from "ad_account" where "id" = ${accountId}`);
     const skip = async (r: UploadRow, reason: SkipReason) => ledger.update(ctx, 'ConversionUpload', [r.id], { Status: 'Skipped', SkipReason: reason });
@@ -262,7 +293,7 @@ async function processRows(ctx: Ctx, list: UploadRow[], counts: Counts): Promise
       counts.failed += group.length;
       continue;
     }
-    const ready: { row: UploadRow; input: ConversionInput; clickKey: string | null; preview: unknown }[] = [];
+    const ready: Ready[] = [];
     for (const r of group) {
       const mapping = mappingOf(a.conversion_map, r.event);
       if (!mapping) { await skip(r, 'NotMapped'); continue; }
@@ -283,72 +314,159 @@ async function processRows(ctx: Ctx, list: UploadRow[], counts: Counts): Promise
       counts.dryRun += ready.length;
       continue;
     }
-    for (let i = 0; i < ready.length; i += BATCH) {
-      const chunk = ready.slice(i, i + BATCH);
-      const req = adapter.buildConversions(a.external_account_id, chunk.map((x) => x.input));
-      let res: Awaited<ReturnType<typeof adapter.sendConversions>> | null = null;
+    if (ready.length) live.push({ accountId, externalId: a.external_account_id, adapter, items: ready });
+  }
+  return live;
+}
+
+/** Marks the rows about to go out Sending: SentAt is the claim time, and the attempt is counted now (a crash still used one). */
+async function markSending(ctx: Ctx, live: Live[], stamp: string): Promise<void> {
+  const byAttempts = new Map<number, string[]>();
+  for (const x of live.flatMap((g) => g.items)) {
+    const n = (x.row.attempts ?? 0) + 1;
+    byAttempts.set(n, [...(byAttempts.get(n) ?? []), x.row.id]);
+  }
+  for (const [n, ids] of byAttempts) await ledger.update(ctx, 'ConversionUpload', ids, { Status: 'Sending', SentAt: stamp, Attempts: n });
+}
+
+/** Writes one row's outcome in its own short transaction, only while the row is still this claim's (Sending since `stamp`). */
+async function record(ctx: Ctx, id: string, stamp: string, patch: Row): Promise<boolean> {
+  return withTx(ctx, async (tx) => {
+    const [cur] = await rows<{ status: string; sent_at: unknown }>(tx.db, sql`select "status", "sent_at" from "conversion_upload" where "id" = ${id} for update`);
+    if (!cur || cur.status !== 'Sending' || ms(cur.sent_at) !== Date.parse(stamp)) return false;
+    await ledger.update(tx, 'ConversionUpload', [id], patch);
+    return true;
+  });
+}
+
+/**
+ * Calls the platform for rows already committed as Sending, then records each outcome. Called with no transaction open
+ * (sendPending, sendNow) the call holds no locks; inside the ads.convert.send job only that job's transaction is open.
+ */
+async function deliver(ctx: Ctx, live: Live[], stamp: string, counts: Counts): Promise<void> {
+  for (const g of live) {
+    for (let i = 0; i < g.items.length; i += BATCH) {
+      const chunk = g.items.slice(i, i + BATCH);
+      const req = g.adapter.buildConversions(g.externalId, chunk.map((x) => x.input));
+      let res: Awaited<ReturnType<typeof g.adapter.sendConversions>> | null = null;
       let failure: string | null = null;
       try {
-        res = await withTokens(ctx, accountId, (t) => adapter.sendConversions(t, req));
+        res = await withTokens(ctx, g.accountId, (t) => g.adapter.sendConversions(t, req));
       } catch (e) {
         failure = errorText(e);
       }
       for (const x of chunk) {
         const r = res?.perRow.find((p) => p.uploadKey === x.row.upload_key);
         const ok = !!res && !!r?.ok && res.status >= 200 && res.status < 300;
-        const common = { ClickIdType: x.clickKey, PayloadPreview: x.preview, Attempts: (x.row.attempts ?? 0) + 1, SentAt: now, ResponseCode: res?.status ?? null, SkipReason: null };
+        const common = { ClickIdType: x.clickKey, PayloadPreview: x.preview, ResponseCode: res?.status ?? null, SkipReason: null };
         if (ok) {
-          await ledger.update(ctx, 'ConversionUpload', [x.row.id], { ...common, Status: 'Sent', Error: null });
-          counts.sent++;
+          if (await record(ctx, x.row.id, stamp, { ...common, Status: 'Sent', Error: null })) counts.sent++;
         } else {
           const why = failure ?? (r?.error ? cap(String(r.error)) : r ? `The platform refused this row (HTTP ${res!.status}).` : 'The platform did not report on this row.');
-          await ledger.update(ctx, 'ConversionUpload', [x.row.id], { ...common, Status: 'Failed', Error: why });
-          counts.failed++;
+          if (await record(ctx, x.row.id, stamp, { ...common, Status: 'Failed', Error: why })) counts.failed++;
         }
       }
     }
   }
 }
 
-/** Sends (or outside production, dry-runs) pending uploads; failed rows retry up to 5 attempts. */
+/**
+ * Sends (or outside production, dry-runs) pending uploads; failed rows retry up to 5 attempts. Rows are claimed and
+ * committed as Sending in a short transaction, the platform is called with no transaction open, and each outcome is
+ * recorded in its own short transaction. A Sending row older than SENDING_TIMEOUT_MINUTES (a run that died after the
+ * commit) is claimed again and re-sent with the same UploadKey, never before. Inside a transaction (the ads.convert job)
+ * the claim commits with the caller and the calls run in ads.convert.send jobs; `sent` then counts nothing.
+ */
 export async function sendPending(ctx: Ctx, opts?: { now?: Date; limit?: number }): Promise<{ sent: number; dryRun: number; failed: number }> {
   need(ctx, 'ads.view', 'send conversion uploads');
   const run: Ctx = { ...ctx, now: opts?.now ?? ctx.now };
   const limit = Math.min(Math.max(Math.floor(opts?.limit ?? 500), 1), 5000);
   const at = run.now.toISOString();
-  return withTx(run, async (tx) => {
+  const stale = new Date(run.now.getTime() - TIMEOUT_MS).toISOString();
+  const counts: Counts = { sent: 0, dryRun: 0, failed: 0 };
+  const live = await withTx(run, async (tx) => {
     // SentAt is the time of the last attempt; a Failed row waits RETRY_BASE_MINUTES × 2^(attempts-1) before the next.
     const due = await rows<UploadRow>(tx.db, sql`select ${UPLOAD_COLS} from "conversion_upload"
       where "status" = 'Pending' or ("status" = 'Failed' and coalesce("attempts", 0) < ${MAX_ATTEMPTS}
         and ("sent_at" is null or "sent_at" + make_interval(mins => (${RETRY_BASE_MINUTES} * power(2, greatest(coalesce("attempts", 1), 1) - 1))::int) <= ${at}::timestamptz))
+        or ("status" = 'Sending' and ("sent_at" is null or "sent_at" <= ${stale}::timestamptz))
       order by "created_date", "id" limit ${limit} for update skip locked`);
-    const counts: Counts = { sent: 0, dryRun: 0, failed: 0 };
-    if (due.length) await processRows(tx, due, counts);
-    return counts;
+    const spent = due.filter((r) => r.status === 'Sending' && (r.attempts ?? 0) >= MAX_ATTEMPTS);
+    if (spent.length) await ledger.update(tx, 'ConversionUpload', spent.map((r) => r.id), { Status: 'Failed', Error: LOST });
+    counts.failed += spent.length;
+    const list = due.filter((r) => !spent.includes(r));
+    const ready = list.length ? await prepare(tx, list, counts) : [];
+    await markSending(tx, ready, at);
+    if (!run.inTx) return ready;
+    const ids = ready.flatMap((g) => g.items.map((x) => x.row.id));
+    for (let i = 0; i < ids.length; i += SEND_JOB_CHUNK) {
+      const chunk = ids.slice(i, i + SEND_JOB_CHUNK);
+      await enqueue(tx, 'ads.convert.send', { ids: chunk, claimedAt: at }, { dedupeKey: `ads.convert.send:${chunk[0]}:${at}`, maxAttempts: 2 });
+    }
+    return [];
   });
+  if (live.length) await deliver(run, live, at, counts);
+  return counts;
 }
 
-/** Sends one upload now (human, `ads.sendConversions`). A Sent upload is returned as it is; outside production it is a dry run. */
+/**
+ * Sends one upload now (human, `ads.sendConversions`). A Sent upload, or one Sending for less than the timeout, is
+ * returned as it is; outside production it is a dry run.
+ */
 export async function sendNow(ctx: Ctx, uploadId: string): Promise<Row> {
   need(ctx, 'ads.sendConversions', 'send a conversion upload now');
-  return withTx(ctx, async (tx) => {
-    const [r] = await rows<UploadRow>(tx.db, sql`select ${UPLOAD_COLS} from "conversion_upload" where "id" = ${String(uploadId)} for update`);
+  const at = ctx.now.toISOString();
+  const counts: Counts = { sent: 0, dryRun: 0, failed: 0 };
+  const live = await withTx(ctx, async (tx) => {
+    const [r] = await rows<UploadRow & { sent_at: unknown }>(tx.db, sql`select ${UPLOAD_COLS}, "sent_at" from "conversion_upload" where "id" = ${String(uploadId)} for update`);
     if (!r) throw notFound('conversion upload', String(uploadId));
-    if (r.status !== 'Sent') await processRows(tx, [r], { sent: 0, dryRun: 0, failed: 0 });
-    return get(tx, 'ConversionUpload', r.id);
+    if (r.status === 'Sent') return [];
+    if (r.status === 'Sending' && ctx.now.getTime() - ms(r.sent_at) < TIMEOUT_MS) return [];
+    const ready = await prepare(tx, [r], counts);
+    await markSending(tx, ready, at);
+    return ready;
   });
+  if (live.length) await deliver(ctx, live, at, counts);
+  return get(ctx, 'ConversionUpload', String(uploadId));
+}
+
+/**
+ * Job `ads.convert.send`: calls the platform for rows the ads.convert job committed as Sending, and records the outcomes.
+ * A retried run (the first may have died after the platform accepted) and a run starting after the timeout send nothing:
+ * the rows stay Sending and the first run after the timeout re-sends them with the same UploadKey.
+ */
+export async function sendClaimed(ctx: Ctx, payload: { ids?: unknown; claimedAt?: unknown } | null, job: JobInfo): Promise<void> {
+  if (job.attempt > 1) return;
+  const ids = Array.isArray(payload?.ids) ? payload.ids.filter((x): x is string => typeof x === 'string').slice(0, SEND_JOB_CHUNK) : [];
+  const claimedAt = typeof payload?.claimedAt === 'string' ? Date.parse(payload.claimedAt) : NaN;
+  if (!ids.length || !Number.isFinite(claimedAt) || ctx.now.getTime() - claimedAt >= TIMEOUT_MS) return;
+  const stamp = new Date(claimedAt).toISOString();
+  const sys: Ctx = { ...(await systemCtx(ctx.db, ctx.now)), inTx: ctx.inTx };
+  const list = await rows<UploadRow>(sys.db, sql`select ${UPLOAD_COLS} from "conversion_upload"
+    where "id" in (select jsonb_array_elements_text(${JSON.stringify(ids)}::jsonb)) and "status" = 'Sending' and "sent_at" = ${stamp}::timestamptz
+    order by "created_date", "id"`);
+  if (!list.length) return;
+  const counts: Counts = { sent: 0, dryRun: 0, failed: 0 };
+  const live = await withTx(sys, (tx) => prepare(tx, list, counts));
+  if (live.length) await deliver(sys, live, stamp, counts);
 }
 
 // ── Job and trigger ────────────────────────────────────────────────────────────────────────────────
-/** Queues a retry run at the earliest time a Failed upload may be tried again. */
+/** Queues a retry run at the earliest time a Failed upload may be tried again or a Sending one passes the timeout. */
 async function scheduleRetry(ctx: Ctx): Promise<void> {
-  const [r] = await rows<{ next: unknown }>(ctx.db, sql`select min("sent_at" + make_interval(mins => (${RETRY_BASE_MINUTES} * power(2, greatest(coalesce("attempts", 1), 1) - 1))::int)) as "next"
-    from "conversion_upload" where "status" = 'Failed' and coalesce("attempts", 0) < ${MAX_ATTEMPTS}`);
+  const [r] = await rows<{ next: unknown }>(ctx.db, sql`select min("t") as "next" from (
+      select "sent_at" + make_interval(mins => (${RETRY_BASE_MINUTES} * power(2, greatest(coalesce("attempts", 1), 1) - 1))::int) as "t"
+        from "conversion_upload" where "status" = 'Failed' and coalesce("attempts", 0) < ${MAX_ATTEMPTS}
+      union all
+      select "sent_at" + make_interval(mins => ${SENDING_TIMEOUT_MINUTES}) as "t" from "conversion_upload" where "status" = 'Sending'
+    ) x`);
   const next = ms(r?.next);
   if (!Number.isFinite(next)) return;
   const runAt = new Date(Math.max(next, ctx.now.getTime()));
   await enqueue(ctx, 'ads.convert', { retry: true }, { runAt, dedupeKey: `ads.convert:retry:${runAt.toISOString()}` });
 }
+
+register('ads.convert.send', sendClaimed);
 
 register<{ dealId?: unknown; event?: unknown; at?: unknown; retry?: unknown } | null>('ads.convert', async (ctx, payload) => {
   const sys: Ctx = { ...(await systemCtx(ctx.db, ctx.now)), inTx: ctx.inTx };

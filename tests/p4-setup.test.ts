@@ -97,8 +97,8 @@ describe('guards', () => {
 
   it('text_consent_event refuses UPDATE and DELETE', async () => {
     const [id] = await ledger.append(w.owner, 'TextConsentEvent', [{ Phone: '+15125550142', Action: 'OptIn', Source: 'Form', Wording: 'I agree', OccurredAt: at() }]);
-    expect(await fails(rows(w.handle.db, sql`update "text_consent_event" set "wording" = 'x' where "id" = ${id}`))).toMatch(/append-only/);
-    expect(await fails(rows(w.handle.db, sql`delete from "text_consent_event" where "id" = ${id}`))).toMatch(/append-only/);
+    expect(await fails(rows(w.handle.db, sql`update "text_consent_event" set "wording" = 'x' where "id" = ${id}`))).toMatch(/append-only|consent record/);
+    expect(await fails(rows(w.handle.db, sql`delete from "text_consent_event" where "id" = ${id}`))).toMatch(/append-only|consent record/);
   });
 
   it('an email send defaults to Medium Email and still needs an address', async () => {

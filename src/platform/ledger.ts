@@ -107,6 +107,25 @@ export async function update(ctx: Ctx, objectName: string, ids: string[], patch:
   return n;
 }
 
+/** Ledger objects whose rows a service may delete (a fixed allow-list; Phase 7: a member added to a campaign by hand). */
+export const REMOVABLE_LEDGERS: ReadonlySet<string> = new Set(['CampaignMember']);
+
+/**
+ * Deletes ledger rows by Id, for the objects in REMOVABLE_LEDGERS only. The caller checks permission, re-checks in its
+ * transaction that each row may go, and writes one audit event on the parent record. Returns the number deleted.
+ */
+export async function remove(ctx: Ctx, objectName: string, ids: string[]): Promise<number> {
+  const o = mutableLedger(objectName);
+  if (!REMOVABLE_LEDGERS.has(objectName)) throw new OpsError('UNSUPPORTED', `${o.label} rows cannot be deleted.`, 'Update the row instead.');
+  let n = 0;
+  for (let i = 0; i < ids.length; i += LEDGER_CHUNK) {
+    const chunk = ids.slice(i, i + LEDGER_CHUNK);
+    const res = (await ctx.db.execute(sql`delete from ${sql.raw(`"${o.table}"`)} where "id" in (${sql.join(chunk.map((id) => sql`${id}`), sql`, `)})`)) as unknown as { rowCount?: number; affectedRows?: number };
+    n += res.rowCount ?? res.affectedRows ?? 0;
+  }
+  return n;
+}
+
 /**
  * Partial unique indexes an upsert may target, by object (a fixed allow-list, never caller text). The conflict target and
  * its predicate must match the index in the migration exactly, or Postgres rejects `on conflict`.

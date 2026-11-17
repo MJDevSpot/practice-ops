@@ -4,6 +4,7 @@ import { Card, EmptyState, PageHeader } from '@/components/ui';
 import { has } from '@/services';
 import { ModelForm, ResetForm, RuleForm } from './editor';
 import { listModelsOp } from './ops';
+import { formatScoreRule } from './rule-text';
 
 export const metadata = { title: 'Lead scoring' };
 
@@ -42,7 +43,7 @@ export default async function ScoringPage() {
                   {m.rules.map((r) => (
                     <tr key={String(r.Id)} className="row">
                       <td className="td">{String(r.Name)}</td><td className="td">{String(r.Dimension)}</td>
-                      <td className="td break-all font-mono text-[13px]">{show(r.Rule)}</td>
+                      <td className="td text-[15px]">{formatScoreRule(r.Rule)}</td>
                       <td className="td num text-right">{String(r.Points)}</td><td className="td num text-right">{show(r.DecayDays) || '0'}</td><td className="td num text-right">{show(r.MaxPointsPer30Days) || '—'}</td>
                     </tr>
                   ))}

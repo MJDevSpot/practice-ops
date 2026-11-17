@@ -1,12 +1,15 @@
+import { assertSameOrigin } from '@/auth/origin';
 import { screenCtx } from '@/auth/session';
 import { errorResponse } from '@/platform/collab/http';
 import { collab, OpsError } from '@/services';
 
 export const dynamic = 'force-dynamic';
 
-/** Uploads one file to a record: multipart fields targetType, targetId and file. Returns the attachment (never its storage key). */
+/** Uploads one file to a record: multipart fields targetType, targetId and file. Returns the attachment (never its storage key).
+ *  Refuses a post from another site or a sibling subdomain before reading the session. */
 export async function POST(req: Request) {
   try {
+    assertSameOrigin(req);
     const ctx = await screenCtx();
     let form: FormData;
     try { form = await req.formData(); } catch {

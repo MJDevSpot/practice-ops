@@ -90,11 +90,11 @@ function PaletteItem({ id, label, hint, enabled, onAdd }: { id: string; label: s
   const { attributes, listeners, setNodeRef, isDragging } = useDraggable({ id, disabled: !enabled });
   return (
     <div ref={setNodeRef} {...attributes} {...listeners} onDoubleClick={enabled ? onAdd : undefined}
-      className={`flex cursor-grab items-center gap-2 rounded-md border border-rule bg-surface px-2.5 py-2 text-left shadow-card ${isDragging ? 'opacity-40' : 'hover:border-ink/40'} ${enabled ? '' : 'cursor-not-allowed opacity-50'}`}>
+      className={`flex min-w-0 cursor-grab items-center gap-2 rounded-md border border-rule bg-surface px-2.5 py-2 text-left shadow-card ${isDragging ? 'opacity-40' : 'hover:border-ink/40'} ${enabled ? '' : 'cursor-not-allowed opacity-50'}`}>
       <GripVertical className="size-4 shrink-0 text-ink-soft" aria-hidden />
       <span className="min-w-0 flex-1">
-        <span className="block text-[14px] font-semibold">{label}</span>
-        {hint && <span className="block truncate text-[12px] text-ink-soft">{hint}</span>}
+        <span className="block truncate text-[14px] font-semibold" title={label}>{label}</span>
+        {hint && <span className="block truncate text-[12px] text-ink-soft" title={hint}>{hint}</span>}
       </span>
       <button type="button" disabled={!enabled} onClick={onAdd} onPointerDown={(e) => e.stopPropagation()} aria-label={`Add ${label} to the end`}
         className="h-7 shrink-0 rounded border border-rule px-2 text-[12px] font-semibold hover:border-ink/40 disabled:opacity-50">Add</button>
@@ -105,7 +105,7 @@ function PaletteItem({ id, label, hint, enabled, onAdd }: { id: string; label: s
 /** Every block type except section, then the saved sections. Drag onto the canvas, or press Add. */
 export function Palette({ enabled, sections, onAdd }: { enabled: boolean; sections: SectionRef[]; onAdd: (block: Block) => void }) {
   return (
-    <nav aria-label="Block palette" className="grid content-start gap-2">
+    <nav aria-label="Block palette" className="grid min-w-0 grid-cols-[minmax(0,1fr)] content-start gap-2">
       <h2 className="text-[13px] font-semibold uppercase tracking-wide text-ink-soft">Blocks</h2>
       {PALETTE_TYPES.map((p) => <PaletteItem key={p.type} id={`${PAL}${p.type}`} label={p.label} hint={p.hint} enabled={enabled} onAdd={() => onAdd(defaultBlock(p.type))} />)}
       <h2 className="mt-3 text-[13px] font-semibold uppercase tracking-wide text-ink-soft">Saved sections</h2>
@@ -125,7 +125,7 @@ interface CanvasProps {
 /** The email as it is built: every block in order, columns holding their own blocks. */
 export function Canvas(p: CanvasProps) {
   return (
-    <div className="mx-auto w-full max-w-[640px] rounded-lg border border-rule bg-white p-3 shadow-card" onClick={() => p.onSelect(null)}>
+    <div className="paper mx-auto w-full max-w-[640px] rounded-lg border border-rule bg-white p-3 shadow-card" onClick={() => p.onSelect(null)}>
       <ContainerView {...p} container={{ kind: 'root' }} empty="Drag a block here, or press Add on a block in the palette." />
     </div>
   );

@@ -238,7 +238,8 @@ describe('skip reasons', () => {
     expect(JSON.stringify(adapters.Google.calls)).not.toContain(id);
   });
 
-  it('a touch click id counts when the same id arrived through a consented session or consented form', async () => {
+  // SR-20 (6.SF3): on browser channels (Hosted, Embed) a PageUrl click id is not consent; only the consented session is.
+  it('a touch click id counts when the same id arrived through a consented session, not through the PageUrl of a browser form', async () => {
     const p = await person({ email: null });
     const g = gclid();
     const f = fbclid();
@@ -249,7 +250,7 @@ describe('skip reasons', () => {
     await planConversions(w.owner, d, 'Won', NOW);
     await sendPending(w.owner, { now: NOW });
     expect(await one(d, 'Google')).toMatchObject({ status: 'DryRun', click_id_type: 'gclid' });
-    expect(await one(d, 'Meta')).toMatchObject({ status: 'DryRun', click_id_type: 'fbclid' });
+    expect(await one(d, 'Meta')).toMatchObject({ status: 'Skipped', skip_reason: 'NoConsent' });
     expect(await one(d, 'LinkedIn')).toMatchObject({ status: 'Skipped', skip_reason: 'NoIdentifier' });
   });
 

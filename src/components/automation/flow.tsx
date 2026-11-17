@@ -8,14 +8,14 @@ import { describeStep, deleteStep, insertStep, stepTypesFor, STEP_LABELS, TWO_WA
 
 type Names = (kind: 'emails' | 'texts' | 'lists' | 'sequences' | 'segments', id: unknown) => string;
 
-function AddSlot({ slot, subjectType, onAdd, readOnly }: { slot: Slot; subjectType: string; onAdd: (slot: Slot, type: StepType) => void; readOnly: boolean }) {
+function AddSlot({ slot, subjectType, onAdd, readOnly, branches }: { slot: Slot; subjectType: string; onAdd: (slot: Slot, type: StepType) => void; readOnly: boolean; branches: boolean }) {
   if (readOnly) return <div className="mx-auto h-5 w-px bg-rule" aria-hidden />;
   return (
     <div className="flex flex-col items-center py-1">
       <div className="h-3 w-px bg-rule" aria-hidden />
       <select aria-label="Add a step here" className="field h-8 w-auto max-w-[170px] py-0 text-[13px]" value="" onChange={(e) => { if (e.target.value) onAdd(slot, e.target.value as StepType); }}>
         <option value="">+ Add step</option>
-        {stepTypesFor(subjectType).map((t) => <option key={t} value={t}>{STEP_LABELS[t]}</option>)}
+        {stepTypesFor(subjectType, { branches }).map((t) => <option key={t} value={t}>{STEP_LABELS[t]}</option>)}
       </select>
       <div className="h-3 w-px bg-rule" aria-hidden />
     </div>
@@ -23,8 +23,9 @@ function AddSlot({ slot, subjectType, onAdd, readOnly }: { slot: Slot; subjectTy
 }
 
 /** The graph as a vertical flow; a branch shows its yes and no paths side by side. A step reached from two paths is drawn once and linked from the other. */
-export function Flow({ graph, subjectType, selected, errors, names, readOnly, onSelect, onChange }: {
-  graph: AutomationGraph; subjectType: string; selected: string | null; errors: Record<string, string>; names: Names; readOnly: boolean;
+export function Flow({ graph, subjectType, selected, errors, names, readOnly, onSelect, onChange, branches = true }: {
+  /** false hides branches and other steps: the menu offers only emails and waits (the simple cadence view). */
+  branches?: boolean; graph: AutomationGraph; subjectType: string; selected: string | null; errors: Record<string, string>; names: Names; readOnly: boolean;
   onSelect: (id: string | null) => void; onChange: (g: AutomationGraph, selectId?: string) => void;
 }) {
   const seen = new Set<string>();
@@ -62,14 +63,14 @@ export function Flow({ graph, subjectType, selected, errors, names, readOnly, on
             {(['yes', 'no'] as const).map((edge) => (
               <div key={edge} className="min-w-0 rounded-lg border border-dashed border-rule p-2">
                 <p className="text-center text-[13px] font-semibold uppercase tracking-wide text-ink-soft">{edge === 'yes' ? 'Yes' : 'No'}{s.type === 'wait_for_event' && edge === 'no' ? ' (timed out)' : ''}</p>
-                <AddSlot slot={{ from: id, edge }} subjectType={subjectType} onAdd={add} readOnly={readOnly} />
+                <AddSlot slot={{ from: id, edge }} subjectType={subjectType} onAdd={add} readOnly={readOnly} branches={branches} />
                 {s[edge] ? render(s[edge]!) : null}
               </div>
             ))}
           </div>
         ) : s.next ? (
           <>
-            <AddSlot slot={{ from: id, edge: 'next' }} subjectType={subjectType} onAdd={add} readOnly={readOnly} />
+            <AddSlot slot={{ from: id, edge: 'next' }} subjectType={subjectType} onAdd={add} readOnly={readOnly} branches={branches} />
             {render(s.next)}
           </>
         ) : null}
@@ -80,7 +81,7 @@ export function Flow({ graph, subjectType, selected, errors, names, readOnly, on
   return (
     <div>
       <p className="mb-1 text-center text-[13px] font-semibold uppercase tracking-wide text-ink-soft">Start</p>
-      <AddSlot slot={{ from: null }} subjectType={subjectType} onAdd={add} readOnly={readOnly} />
+      <AddSlot slot={{ from: null }} subjectType={subjectType} onAdd={add} readOnly={readOnly} branches={branches} />
       {render(graph.start)}
     </div>
   );

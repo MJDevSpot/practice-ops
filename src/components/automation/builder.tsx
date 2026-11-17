@@ -1,18 +1,22 @@
 'use client';
 
 import { useRouter } from 'next/navigation';
-import { useMemo, useState, useTransition } from 'react';
-import type { AutomationGraph, TriggerSpec } from '../../automation/types';
+import { useMemo, useRef, useState, useTransition } from 'react';
+import type { AutomationGraph, JourneyExits, JourneyWindow, PauseRange, TriggerSpec } from '../../automation/types';
+import { nextTabIndex } from '../a11y';
 import { useAct, useToast } from '../shell';
 import { Button, Card, cx, StatusBadge } from '../ui';
+import { useModalFocus } from '../use-modal-focus';
 import {
-  activateAction, archiveAction, pauseAction, prepareActivationAction, resumeAction, saveGraphAction, saveSettingsAction,
+  activateAction, archiveAction, pauseAction, prepareActivationAction, resumeAction, saveGraphAction, saveSettingsAction, setCampaignAction,
 } from './actions';
 import { Flow } from './flow';
-import { patchStep, STEP_LABELS } from './graph';
+import { hasBranching, patchStep, STEP_LABELS } from './graph';
+import { JourneySettings } from './journey-settings';
 import type { BuilderOptions } from './options';
 import { RuleEditor } from './rule-editor';
 import { RunsTable, type RunRow } from './runs';
+import { journeySettingsPatch, type JourneySettingsState } from './settings-model';
 import { StepForm } from './step-form';
 import { TriggerEditor } from './trigger-editor';
 
@@ -20,7 +24,11 @@ export interface VersionRow { number: number; note: string | null; at: string | 
 export interface BuilderProps {
   id: string; kind: 'Rule' | 'Journey'; subjectType: 'Contact' | 'Deal' | 'Account'; status: string; version: number; graph: AutomationGraph;
   triggers: TriggerSpec[]; entryPolicy: 'Once' | 'ReEnter'; reEntryTriggerIds: string[]; suppressionListId: string | null; suppressionSegmentId: string | null;
-  goal: Record<string, unknown> | null; canEdit: boolean; canActivate: boolean; opts: BuilderOptions; versions: VersionRow[]; runs: RunRow[];
+  goal: Record<string, unknown> | null;
+  /** Journey settings (Phase 7): exits, reply channel, send window, pause dates, leaving, several suppression lists and segments, campaign. */
+  exits: JourneyExits; onReply: 'email' | 'text' | 'any'; replyMatch: 'Thread' | 'AnyInbound'; window: JourneyWindow | null; pauseDates: PauseRange[]; leaveWhenNoLongerMatching: boolean;
+  suppressionListIds: string[]; suppressionSegmentIds: string[]; campaignId: string | null;
+  canEdit: boolean; canActivate: boolean; opts: BuilderOptions; versions: VersionRow[]; runs: RunRow[];
 }
 type Tab = 'flow' | 'settings' | 'versions' | 'runs';
 const TABS: [Tab, string][] = [['flow', 'Flow'], ['settings', 'Triggers and settings'], ['versions', 'Versions'], ['runs', 'Runs']];
@@ -43,8 +51,15 @@ export function Builder(p: BuilderProps) {
   const [listId, setListId] = useState(p.suppressionListId ?? '');
   const [segmentId, setSegmentId] = useState(p.suppressionSegmentId ?? '');
   const [goal, setGoal] = useState(p.goal);
+  const [jset, setJset] = useState<JourneySettingsState>({
+    exits: p.exits, onReply: p.onReply, replyMatch: p.replyMatch, window: p.window, pauses: p.pauseDates, leaveWhenNoLongerMatching: p.leaveWhenNoLongerMatching,
+    suppressionListIds: p.suppressionListIds, suppressionSegmentIds: p.suppressionSegmentIds,
+  });
+  const [campaignId, setCampaignId] = useState(p.campaignId ?? '');
+  const [showBranches, setShowBranches] = useState(p.kind === 'Rule' || hasBranching(p.graph));
   const [settingsDirty, setSettingsDirty] = useState(false);
   const [summary, setSummary] = useState<{ text: string; sends: boolean } | null>(null);
+  const activateRef = useRef<HTMLElement | null>(null);
 
   const archived = p.status === 'Archived';
   const readOnly = !p.canEdit || archived;
@@ -73,11 +88,18 @@ export function Builder(p: BuilderProps) {
     router.refresh();
   });
   const saveSettings = () => start(async () => {
-    const r = await act(saveSettingsAction(p.id, {
-      triggers, entryPolicy, reEntryTriggerIds: reEntry.filter((x) => triggers.some((t) => t.id === x)), suppressionListId: listId || null,
-      suppressionSegmentId: segmentId || null, ...(p.subjectType === 'Contact' ? { goal: goal && Object.keys(goal).length ? goal : null } : {}),
-    }), 'Settings saved');
-    if (r) { setSettingsDirty(false); router.refresh(); }
+    const common = { triggers, entryPolicy, reEntryTriggerIds: reEntry.filter((x) => triggers.some((t) => t.id === x)) };
+    const goalPatch = p.subjectType === 'Contact' ? { goal: goal && Object.keys(goal).length ? goal : null } : {};
+    const patch = p.kind === 'Journey'
+      ? { ...common, ...goalPatch, ...journeySettingsPatch(jset, triggers) }
+      : { ...common, ...goalPatch, suppressionListId: listId || null, suppressionSegmentId: segmentId || null };
+    const r = await act(saveSettingsAction(p.id, patch), p.kind === 'Journey' && campaignId === (p.campaignId ?? '') ? 'Settings saved' : undefined);
+    if (!r) return;
+    if (p.kind === 'Journey' && campaignId !== (p.campaignId ?? '')) {
+      if (!(await act(setCampaignAction(p.id, campaignId || null), 'Settings saved'))) { router.refresh(); return; }
+    }
+    setSettingsDirty(false);
+    router.refresh();
   });
   const review = () => start(async () => {
     const r = await act(prepareActivationAction(p.id));
@@ -97,36 +119,42 @@ export function Builder(p: BuilderProps) {
         <StatusBadge status={p.status} />
         <span className="text-[14px] text-ink-soft">Version {p.version}</span>
         <span className="flex-1" />
-        {!archived && p.canActivate && (p.status === 'Draft') && <Button variant="decision" disabled={pending || dirty} onClick={review} title={dirty ? 'Save your changes first' : undefined}>Activate…</Button>}
+        {!archived && p.canActivate && (p.status === 'Draft') && <Button variant="decision" disabled={pending || dirty} onClick={(e) => { activateRef.current = e.currentTarget; review(); }} title={dirty ? 'Save your changes first' : undefined}>Activate…</Button>}
         {!archived && p.canActivate && p.status === 'Paused' && <Button variant="decision" disabled={pending || dirty} onClick={() => simple(() => resumeAction(p.id), 'Resumed')}>Resume</Button>}
         {live && p.canEdit && <Button disabled={pending} onClick={() => simple(() => pauseAction(p.id), 'Paused')}>Pause</Button>}
         {!archived && p.canEdit && <Button variant="danger" disabled={pending} onClick={() => { if (window.confirm('Archive this? Everyone still in it leaves, and it cannot be switched on again.')) simple(() => archiveAction(p.id), 'Archived'); }}>Archive</Button>}
       </div>
       {dirty && <p className="mb-3 text-[14px] text-ink-soft" role="status">You have unsaved changes. Save them before activating.</p>}
 
-      {summary && (
-        <Card className="mb-4 border-ink p-4" role="alertdialog" aria-label="Activation summary">
-          <h2 className="mb-2 text-[18px] text-ink">Review before activating</h2>
-          <pre className="mb-3 whitespace-pre-wrap text-[14px] text-ink">{summary.text}</pre>
-          {summary.sends && <p className="mb-3 text-[14px] font-semibold text-ink">This sends email. Every send still goes through the consent and frequency checks.</p>}
-          <div className="flex gap-2">
-            <Button variant="decision" disabled={pending} onClick={confirm}>Confirm and activate</Button>
-            <Button variant="ghost" disabled={pending} onClick={() => setSummary(null)}>Cancel</Button>
-          </div>
-        </Card>
-      )}
+      {summary && <ActivationDialog summary={summary} pending={pending} onConfirm={confirm} onCancel={() => setSummary(null)} trigger={activateRef} />}
 
       <div role="tablist" aria-label="Builder sections" className="mb-4 flex flex-wrap gap-1 border-b border-rule">
-        {TABS.map(([t, label]) => (
-          <button key={t} type="button" role="tab" aria-selected={tab === t} onClick={() => setTab(t)}
+        {TABS.map(([t, label], i) => (
+          <button key={t} id={`bt-tab-${t}`} type="button" role="tab" aria-selected={tab === t} aria-controls={`bt-panel-${t}`} tabIndex={tab === t ? 0 : -1} onClick={() => setTab(t)}
+            onKeyDown={(e) => {
+              const to = nextTabIndex(e.key, i, TABS.length);
+              if (to === null) return;
+              e.preventDefault();
+              setTab(TABS[to]![0]);
+              document.getElementById(`bt-tab-${TABS[to]![0]}`)?.focus();
+            }}
             className={cx('-mb-px h-10 border-b-2 px-4 text-[15px] font-semibold', tab === t ? 'border-ink text-ink' : 'border-transparent text-ink-soft hover:text-ink')}>{label}</button>
         ))}
       </div>
 
       {tab === 'flow' && (
+        <div role="tabpanel" id="bt-panel-flow" aria-labelledby="bt-tab-flow">
         <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_360px]">
           <Card className="p-4">
-            <Flow graph={graph} subjectType={p.subjectType} selected={selected} errors={errors} names={lookup} readOnly={readOnly} onSelect={setSelected} onChange={edit} />
+            <Flow graph={graph} subjectType={p.subjectType} selected={selected} errors={errors} names={lookup} readOnly={readOnly} onSelect={setSelected} onChange={edit} branches={showBranches} />
+            {!readOnly && p.kind === 'Journey' && !showBranches && (
+              <div className="mt-4 text-center">
+                <Button variant="ghost" onClick={() => setShowBranches(true)}>Show branches and other steps</Button>
+              </div>
+            )}
+            {p.kind === 'Journey' && showBranches && !hasBranching(graph) && !readOnly && (
+              <div className="mt-4 text-center"><Button variant="ghost" onClick={() => setShowBranches(false)}>Back to the simple view</Button></div>
+            )}
             {!readOnly && (
               <div className="mt-6 flex flex-wrap items-end gap-3 border-t border-rule pt-4">
                 <div className="min-w-[200px] flex-1">
@@ -149,16 +177,18 @@ export function Builder(p: BuilderProps) {
             ) : <p className="text-[14px] text-ink-soft">Choose a step in the flow to edit it, or use the Add step menu to place a new one.</p>}
           </Card>
         </div>
+        </div>
       )}
 
       {tab === 'settings' && (
+        <div role="tabpanel" id="bt-panel-settings" aria-labelledby="bt-tab-settings">
         <div className="space-y-6">
           <Card className="p-4">
             <h2 className="mb-3 text-[18px] text-ink">Triggers</h2>
             <TriggerEditor triggers={triggers} subjectType={p.subjectType} opts={p.opts} readOnly={readOnly} onChange={markSettings(setTriggers)} />
           </Card>
           <Card className="space-y-4 p-4">
-            <h2 className="text-[18px] text-ink">Entry, suppression and goal</h2>
+            <h2 className="text-[18px] text-ink">{p.kind === 'Journey' ? 'Who can enter, and the goal' : 'Entry, suppression and goal'}</h2>
             <fieldset disabled={readOnly} className="space-y-4">
               <div>
                 <label className="label" htmlFor="s-entry">Who can enter</label>
@@ -178,7 +208,7 @@ export function Builder(p: BuilderProps) {
                   </div>
                 </fieldset>
               )}
-              <div className="grid gap-3 sm:grid-cols-2">
+              {p.kind === 'Rule' && <div className="grid gap-3 sm:grid-cols-2">
                 <div>
                   <label className="label" htmlFor="s-list">Never enter people on this list</label>
                   <select id="s-list" className="field" value={listId} onChange={(e) => markSettings(setListId)(e.target.value)}>
@@ -191,7 +221,7 @@ export function Builder(p: BuilderProps) {
                     <option value="">No suppression segment</option>{p.opts.segments.map((l) => <option key={l.id} value={l.id}>{l.name}</option>)}
                   </select>
                 </div>
-              </div>
+              </div>}
               {p.subjectType === 'Contact' && (
                 <div>
                   <h3 className="mb-1 text-[15px] font-semibold text-ink">Goal</h3>
@@ -200,12 +230,19 @@ export function Builder(p: BuilderProps) {
                 </div>
               )}
             </fieldset>
+            {p.kind === 'Journey' && (
+              <div className="border-t border-rule pt-4">
+                <JourneySettings state={jset} onChange={markSettings(setJset)} triggers={triggers} opts={p.opts} campaignId={campaignId} onCampaign={markSettings(setCampaignId)} readOnly={readOnly} />
+              </div>
+            )}
             {!readOnly && <Button variant="primary" disabled={pending || !settingsDirty} onClick={saveSettings}>Save triggers and settings</Button>}
           </Card>
+        </div>
         </div>
       )}
 
       {tab === 'versions' && (
+        <div role="tabpanel" id="bt-panel-versions" aria-labelledby="bt-tab-versions">
         <Card className="overflow-x-auto">
           <table className="w-full">
             <thead><tr><th className="th">Version</th><th className="th">Saved</th><th className="th text-right">Steps</th><th className="th">Note</th></tr></thead>
@@ -221,9 +258,30 @@ export function Builder(p: BuilderProps) {
             </tbody>
           </table>
         </Card>
+        </div>
       )}
 
-      {tab === 'runs' && <RunsTable runs={p.runs} />}
+      {tab === 'runs' && <div role="tabpanel" id="bt-panel-runs" aria-labelledby="bt-tab-runs"><RunsTable runs={p.runs} /></div>}
     </>
+  );
+}
+
+/** The activation summary as a modal alertdialog: focus moves in, Tab stays inside, Escape closes and focus returns to Activate. */
+function ActivationDialog({ summary, pending, onConfirm, onCancel, trigger }: {
+  summary: { text: string; sends: boolean }; pending: boolean; onConfirm: () => void; onCancel: () => void; trigger: React.RefObject<HTMLElement | null>;
+}) {
+  const { ref, onKeyDown } = useModalFocus<HTMLDivElement>(onCancel, trigger);
+  return (
+    <Card className="mb-4 border-ink p-4">
+      <div ref={ref} onKeyDown={onKeyDown} role="alertdialog" aria-modal="true" aria-labelledby="act-h" tabIndex={-1}>
+        <h2 id="act-h" className="mb-2 text-[18px] text-ink">Review before activating</h2>
+        <pre className="mb-3 whitespace-pre-wrap text-[14px] text-ink">{summary.text}</pre>
+        {summary.sends && <p className="mb-3 text-[14px] font-semibold text-ink">This sends email. Every send still goes through the consent and frequency checks.</p>}
+        <div className="flex gap-2">
+          <Button variant="decision" disabled={pending} onClick={onConfirm}>Confirm and activate</Button>
+          <Button variant="ghost" data-autofocus="" disabled={pending} onClick={onCancel}>Cancel</Button>
+        </div>
+      </div>
+    </Card>
   );
 }

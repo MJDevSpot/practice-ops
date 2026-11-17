@@ -14,7 +14,7 @@ import { need, withTx, type Ctx } from '../../platform/context';
 import { notFound, OpsError } from '../../platform/errors';
 import { OBJECTS } from '../../platform/objects';
 import { create, loadRaw, update } from '../../platform/records';
-import { configured, openTokens, provider, sealTokens } from './config';
+import { configured, kindOf, openTokens, provider, sealTokens } from './config';
 import { ProviderAuthError } from './errors';
 import { addresses } from './google';
 import type { CalendarEvent, MailboxProvider, MailMessage, Page, Tokens } from './index';
@@ -31,7 +31,6 @@ export const RUN_BUDGET_MS = 12_000;
 /** Items handled per run (checked between pages, so a run may finish its last page past it). */
 export const RUN_MAX_ITEMS = 200;
 const SKIP_LABELS = new Set(['SPAM', 'TRASH', 'DRAFT', 'CHAT']);
-const NEEDS_ATTENTION = 'Google no longer accepts the saved sign-in. Reconnect the mailbox in Settings.';
 
 export interface SyncResult { stored: number; skipped: number; more: boolean }
 export interface SyncOpts { now?: Date; maxItems?: number; budgetMs?: number; /** Milliseconds clock for the budget (tests). */ clock?: () => number }
@@ -64,6 +63,26 @@ function capBody(s: string): string {
   let out = s.slice(0, BODY_MAX_CHARS);
   if (Buffer.byteLength(out, 'utf8') > BODY_MAX_BYTES) out = Buffer.from(out, 'utf8').subarray(0, BODY_MAX_BYTES).toString('utf8').replace(/�+$/, '');
   return out;
+}
+
+/** P8.5: at most this many characters of reply message ids are kept on an activity. */
+export const REPLY_REFS_MAX = 1000;
+/**
+ * The message ids an inbound email answers, for journey reply matching: In-Reply-To first, then References newest first,
+ * each `<id>` once, space-separated. An id that no longer fits under REPLY_REFS_MAX is skipped (so the oldest go first; a
+ * first id over the cap is cut); never refused.
+ * Header text is third-party data: only `<...>` tokens without spaces survive.
+ */
+export function replyRefs(inReplyTo?: string, references?: string): string | null {
+  const ids = (v?: string) => (typeof v === 'string' ? v.slice(0, 64_000).match(/<[^<>\s]+>/g) ?? [] : []);
+  const all = [...new Set([...ids(inReplyTo), ...ids(references).reverse()])];
+  let out = '';
+  for (const id of all) {
+    const next = out ? `${out} ${id}` : id;
+    if (next.length > REPLY_REFS_MAX) { if (!out) out = id.slice(0, REPLY_REFS_MAX); continue; }
+    out = next;
+  }
+  return out || null;
 }
 
 /** Live contacts whose Email equals one of these lower-cased addresses. */
@@ -121,14 +140,18 @@ export async function runSync(ctx: Ctx, connectionId: string, opts: SyncOpts = {
   const conn = await loadRaw(ctx, OBJECTS.MailboxConnection!, connectionId);
   if (!conn) throw notFound('mailbox', connectionId);
   const result: SyncResult = { stored: 0, skipped: 0, more: false };
-  if (!configured()) throw new OpsError('UNAVAILABLE', 'Mailbox sync is not configured.', 'Ask the owner to set the Google OAuth settings.');
+  const kind = kindOf(conn.Provider);
+  const label = kind === 'Microsoft' ? 'Microsoft' : 'Google';
+  if (!configured(process.env, kind)) throw new OpsError('UNAVAILABLE', 'Mailbox sync is not configured.', `Ask the owner to set the ${label} OAuth settings.`);
   if (conn.Status !== 'Connected' || !conn.TokenCiphertext) return result;
 
   const now = opts.now ?? ctx.now;
   const maxItems = opts.maxItems ?? RUN_MAX_ITEMS;
   const clock = opts.clock ?? Date.now;
   const deadline = clock() + (opts.budgetMs ?? RUN_BUDGET_MS);
-  const p: MailboxProvider = provider();
+  // Each connection syncs through its own provider (P8.1): Gmail, or Microsoft Graph delta on the inbox.
+  const p: MailboxProvider = provider(kind);
+  const NEEDS_ATTENTION = `${label} no longer accepts the saved sign-in. Reconnect the mailbox in Settings.`;
   const save = (values: Row) => update(ctx, 'MailboxConnection', connectionId, values, { system: true });
   const attention = () => save({ Status: 'Needs attention', LastError: NEEDS_ATTENTION });
 
@@ -138,7 +161,7 @@ export async function runSync(ctx: Ctx, connectionId: string, opts: SyncOpts = {
       tokens = await p.refresh(tokens);
     } catch (e) {
       if (e instanceof ProviderAuthError) { await attention(); return result; }
-      await save({ LastError: e instanceof OpsError ? e.message : 'Refreshing the Google sign-in failed.' });
+      await save({ LastError: e instanceof OpsError ? e.message : `Refreshing the ${label} sign-in failed.` });
       return result;
     }
     await save({ TokenCiphertext: sealTokens(tokens), TokenExpiresAt: tokens.expiresAt });
@@ -175,7 +198,7 @@ export async function runSync(ctx: Ctx, connectionId: string, opts: SyncOpts = {
       Type: 'Email', Name: clip(m.subject) ?? '(no subject)', Status: 'Completed', StartAt: m.date, CompletedAt: m.date,
       Direction: from === owner ? 'Outbound' : 'Inbound', Snippet: clip(entities(m.snippet), SNIPPET_MAX), Body: body,
       FromAddress: isEmail(from) ? from : null, Participants: participants, MailboxConnectionId: connectionId, ExternalId: m.id,
-      ExternalThreadId: clip(m.threadId), ExternalMessageId: messageId, Source: 'Mailbox', OwnerId: conn.UserId,
+      ExternalThreadId: clip(m.threadId), ExternalMessageId: messageId, InReplyTo: replyRefs(m.inReplyTo, m.references), Source: 'Mailbox', OwnerId: conn.UserId,
     }, matches);
   };
 
@@ -253,7 +276,7 @@ export async function runSync(ctx: Ctx, connectionId: string, opts: SyncOpts = {
       if (spent()) return true;
       const page = await list(cur.p);
       if (page.reset) {
-        if (resets++) throw new OpsError('UNAVAILABLE', 'Google reset the sync position twice in one run.', 'The next scheduled sync will try again.');
+        if (resets++) throw new OpsError('UNAVAILABLE', `${label} reset the sync position twice in one run.`, 'The next scheduled sync will try again.');
         cur = { p: null };
         continue;
       }

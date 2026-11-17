@@ -1,10 +1,13 @@
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { screenCtx } from '@/auth/session';
-import { Card, EmptyState, PageHeader, RecordLink, StatusBadge } from '@/components/ui';
+import { Card, PageHeader, StatusBadge } from '@/components/ui';
 import { has, OpsError, records } from '@/services';
+import { CampaignAssets } from '../assets';
 import { MonthCalendar } from '../calendar';
-import { monthCalendarFor } from '../ops';
+import { EditCampaign } from '../edit-campaign';
+import { Members, type MemberPage } from '../members';
+import { assetsFor, membersFor, monthCalendarFor } from '../ops';
 
 export const metadata = { title: 'Campaign' };
 
@@ -18,17 +21,24 @@ export default async function CampaignPage({ params, searchParams }: { params: P
   try { c = await records.get(ctx, 'Campaign', id); } catch (e) { if (e instanceof OpsError && e.code === 'NOT_FOUND') notFound(); throw e; }
   const asked = (await searchParams).month;
   const month = asked && /^\d{4}-(0[1-9]|1[0-2])$/.test(asked) ? asked : (c.StartDate ? String(c.StartDate).slice(0, 7) : ctx.now.toISOString().slice(0, 7));
-  const [broadcasts, sequences, calendar] = await Promise.all([
-    records.query(ctx, 'Broadcast', { fields: ['Name', 'Status', 'ScheduledAt', 'Sent'], where: [{ field: 'CampaignId', value: id }], orderBy: [{ field: 'CreatedDate', dir: 'desc' }], limit: 100 }),
-    records.query(ctx, 'Sequence', { fields: ['Name', 'Status', 'Kind'], where: [{ field: 'CampaignId', value: id }], orderBy: [{ field: 'CreatedDate', dir: 'desc' }], limit: 100 }),
+  const [assets, calendar, members] = await Promise.all([
+    assetsFor(ctx, id),
     monthCalendarFor(ctx, month),
+    membersFor(ctx, { campaignId: id }),
   ]);
+  const canEdit = has(ctx, 'marketing.edit');
+  const cents = c.Budget === null || c.Budget === undefined ? '' : (Number(c.Budget) / 100).toFixed(2);
   const mine = calendar.filter((i) => i.CampaignId === id);
   return (
     <>
       <PageHeader
         eyebrow={<Link href="/marketing/campaigns" className="hover:underline">Campaigns</Link>} title={String(c.Name)}
-        lead={c.Goal ? String(c.Goal) : undefined} actions={<StatusBadge status={c.Status as string} />}
+        lead={c.Goal ? String(c.Goal) : undefined} actions={<div className="flex items-center gap-3"><StatusBadge status={c.Status as string} />{canEdit && (
+          <EditCampaign campaignId={id} initial={{
+            name: String(c.Name), status: String(c.Status ?? 'Planned'), startDate: c.StartDate ? String(c.StartDate).slice(0, 10) : '', endDate: c.EndDate ? String(c.EndDate).slice(0, 10) : '',
+            budgetDollars: cents, goalMetric: c.GoalMetric ? String(c.GoalMetric) : '', goalTarget: c.GoalTarget === null || c.GoalTarget === undefined ? '' : String(c.GoalTarget),
+          }} />
+        )}</div>}
       />
       <Card className="mb-6 grid grid-cols-2 gap-4 p-4 md:grid-cols-4">
         <div><div className="text-[12px] font-semibold uppercase tracking-wider text-ink-soft">Budget</div><div className="num text-[20px] font-extrabold text-ink">{dollars(c.Budget)}</div></div>
@@ -36,36 +46,12 @@ export default async function CampaignPage({ params, searchParams }: { params: P
         <div><div className="text-[12px] font-semibold uppercase tracking-wider text-ink-soft">Ends</div><div className="num text-[20px] font-extrabold text-ink">{c.EndDate ? String(c.EndDate) : '—'}</div></div>
         <div><div className="text-[12px] font-semibold uppercase tracking-wider text-ink-soft">Tracking name</div><div className="num text-[16px] font-semibold text-ink">{c.UtmCampaign ? String(c.UtmCampaign) : '—'}</div></div>
       </Card>
-      <div className="mb-6 grid gap-6 md:grid-cols-2">
-        <Card className="overflow-x-auto">
-          <h2 className="px-4 pt-4 text-[19px] text-ink">Broadcasts</h2>
-          {broadcasts.records.length === 0 ? <EmptyState title="No broadcasts">Attach a broadcast to this campaign when you set it up.</EmptyState> : (
-            <table className="w-full"><tbody>
-              {broadcasts.records.map((b) => (
-                <tr key={String(b.Id)} className="row">
-                  <td className="td"><RecordLink href={`/marketing/broadcasts/${String(b.Id)}`}>{String(b.Name)}</RecordLink></td>
-                  <td className="td"><StatusBadge status={b.Status as string} /></td>
-                  <td className="td num text-right">{b.ScheduledAt ? String(b.ScheduledAt).slice(0, 10) : '—'}</td>
-                </tr>
-              ))}
-            </tbody></table>
-          )}
-        </Card>
-        <Card className="overflow-x-auto">
-          <h2 className="px-4 pt-4 text-[19px] text-ink">Sequences</h2>
-          {sequences.records.length === 0 ? <EmptyState title="No sequences">Attach a sequence to this campaign when you set it up.</EmptyState> : (
-            <table className="w-full"><tbody>
-              {sequences.records.map((s) => (
-                <tr key={String(s.Id)} className="row">
-                  <td className="td"><RecordLink href={`/marketing/sequences/${String(s.Id)}`}>{String(s.Name)}</RecordLink></td>
-                  <td className="td">{String(s.Kind)}</td>
-                  <td className="td"><StatusBadge status={s.Status as string} /></td>
-                </tr>
-              ))}
-            </tbody></table>
-          )}
-        </Card>
-      </div>
+      {c.GoalMetric ? <p className="mb-6 text-[15px] text-ink">Goal: <span className="font-semibold">{c.GoalTarget !== null && c.GoalTarget !== undefined ? `${String(c.GoalTarget)} ` : ''}{String(c.GoalMetric).toLowerCase()}</span></p> : null}
+      <Members campaignId={id} initial={members as unknown as MemberPage} canEdit={canEdit} />
+      <CampaignAssets
+        campaignId={id} assets={JSON.parse(JSON.stringify(assets))} canEdit={canEdit}
+        canEditJourneys={has(ctx, 'automation.edit')} canEditSequences={has(ctx, 'marketing.salesSequences')}
+      />
       <MonthCalendar month={month} items={mine} basePath={`/marketing/campaigns/${id}`} />
     </>
   );

@@ -10,7 +10,8 @@ import { consentState } from '../src/marketing/consent';
 import { confirmDoubleOptIn, doiToken } from '../src/marketing/doi';
 import { createForm, publishForm, updateForm } from '../src/marketing/forms';
 import type { FormField } from '../src/marketing/p3-types';
-import { activateSequence, createSequence, saveStep } from '../src/marketing/sequences';
+import { matchSignals } from '../src/automation/signals';
+import { activateAutomation, createAutomation } from '../src/automation/versions';
 import { matchOrCreateContact, submitForm, submitIntake } from '../src/marketing/submit';
 import type { Ctx } from '../src/platform/context';
 import * as ledger from '../src/platform/ledger';
@@ -19,7 +20,7 @@ import {
   confirmGet, confirmPost, embedScriptGet, formPageGet, intakePost, submitOptions, submitPost,
 } from '../src/app/p/f/handlers';
 import { publicRoute } from '../src/public/route';
-import { world, type World } from './helpers';
+import { seedLegacyMarketingSequence, world, type World } from './helpers';
 
 const SYS = { system: true } as const;
 const code = (p: Promise<unknown>) => p.then(() => 'OK', (e) => (e as { code?: string }).code ?? String(e));
@@ -458,20 +459,27 @@ describe('signed intake', () => {
 describe('form actions, signal and timeline', () => {
   it('applies ListId and SequenceId (through enroll) and emits form.submitted once with the submission dedupe key', async () => {
     const list = await create(ctx, 'List', { Name: `Form list ${++n}`, Kind: 'Static' }, SYS);
-    const seq = await createSequence(ctx, { name: `Form nurture ${n}`, kind: 'Marketing', subscriptionTypeId: typeId });
-    await saveStep(ctx, seq.Id as string, { stepNumber: 1, type: 'Task', delayMinutes: 60, taskTitle: 'Follow up on the form' });
-    await activateSequence(ctx, seq.Id as string);
+    // #42 (Q1): a form still naming a (legacy) marketing sequence enrols nobody in it; the form.submitted signal starts a journey instead.
+    const seq = { Id: (await seedLegacyMarketingSequence(ctx, { name: `Form nurture ${n}`, subscriptionTypeId: typeId,
+      steps: [{ stepNumber: 1, type: 'Task', delayMinutes: 60, taskTitle: 'Follow up on the form' }] })).sequenceId };
     const form = await liveForm({ ListId: list.Id, SequenceId: seq.Id });
+    const journey = await createAutomation(ctx, { name: `Form journey ${n}`, kind: 'Journey', subjectType: 'Contact',
+      triggers: [{ id: 'f', kind: 'form.submitted', formId: form.Id as string }],
+      graph: { start: 'w', steps: { w: { id: 'w', type: 'wait', config: { minutes: 600 }, next: 'end' }, end: { id: 'end', type: 'exit', config: {} } } } });
+    await activateAutomation(ctx, journey.Id as string);
     const email = addr();
     await submitForm(ctx.db, browser(form, { email, first: 'Seq', last: 'Uence', consent: true }));
     const [s] = await subs(form.Id as string);
     const cid = s!.contact_id as string;
     expect(await rows(ctx.db, sql`select 1 from "list_member" where "list_id" = ${list.Id} and "contact_id" = ${cid} and "removed_at" is null`)).toHaveLength(1);
-    expect(await rows(ctx.db, sql`select 1 from "enrollment" where "sequence_id" = ${seq.Id} and "contact_id" = ${cid}`)).toHaveLength(1);
+    expect(await rows(ctx.db, sql`select 1 from "enrollment" where "sequence_id" = ${seq.Id} and "contact_id" = ${cid}`)).toHaveLength(0);
     const sig = await signals(cid);
     expect(sig).toHaveLength(1);
     expect(sig[0]).toMatchObject({ dedupe_key: `form:${String(s!.id)}`, subject_type: 'Contact', subject_id: cid });
     expect((sig[0]!.payload as Row).formId).toBe(form.Id);
+    // The marketing path now: the journey on the form's form.submitted trigger takes the contact in, once.
+    await matchSignals(ctx, { now: now() });
+    expect(await rows(ctx.db, sql`select 1 from "automation_run" where "automation_id" = ${journey.Id} and "contact_id" = ${cid}`)).toHaveLength(1);
   });
 
   it('the contact timeline shows the form with UTM source, medium, campaign, page, referrer and consent', async () => {

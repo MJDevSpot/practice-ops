@@ -29,7 +29,7 @@ const REVOKE = 'https://oauth2.googleapis.com/revoke';
 const GMAIL = 'https://gmail.googleapis.com/gmail/v1/users/me';
 const CALENDAR = 'https://www.googleapis.com/calendar/v3/calendars/primary/events';
 const FREEBUSY = 'https://www.googleapis.com/calendar/v3/freeBusy';
-const META_HEADERS = ['From', 'To', 'Cc', 'Subject', 'Date', 'Message-ID'];
+const META_HEADERS = ['From', 'To', 'Cc', 'Subject', 'Date', 'Message-ID', 'In-Reply-To', 'References'];
 /** Messages per list page: small enough that one page (with its metadata fetches) fits well inside a run's budget. */
 const PAGE = 25;
 /** Metadata fetches in flight at once. */
@@ -162,6 +162,7 @@ export function createGoogleProvider(opts: { fetch?: GoogleFetch; now?: () => Da
     const date = Number.isFinite(internal) && internal > 0 ? new Date(internal) : new Date(h('Date'));
     return {
       id: str(m.id), threadId: str(m.threadId), messageId: h('Message-ID').trim() || undefined, labels,
+      inReplyTo: h('In-Reply-To') || undefined, references: h('References') || undefined,
       from: h('From'), to: addresses(h('To')), cc: addresses(h('Cc')), subject: h('Subject'), snippet: str(m.snippet),
       date: Number.isNaN(date.getTime()) ? now().toISOString() : date.toISOString(), isChat: labels.includes('CHAT'),
     };

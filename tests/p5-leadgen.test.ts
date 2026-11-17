@@ -10,13 +10,14 @@ import { collectTouchpoints } from '../src/marketing/attribution-touch';
 import { consentState } from '../src/marketing/consent';
 import { createForm, publishForm, updateForm } from '../src/marketing/forms';
 import type { FormField } from '../src/marketing/p3-types';
-import { activateSequence, createSequence, saveStep } from '../src/marketing/sequences';
+import { matchSignals } from '../src/automation/signals';
+import { activateAutomation, createAutomation } from '../src/automation/versions';
 import { submitExternal } from '../src/marketing/submit';
 import type { Ctx } from '../src/platform/context';
 import { listSchedules, tick } from '../src/platform/jobs';
 import * as ledger from '../src/platform/ledger';
 import { create } from '../src/platform/records';
-import { addUser, world, type World } from './helpers';
+import { addUser, seedLegacyMarketingSequence, world, type World } from './helpers';
 
 const SYS = { system: true } as const;
 const code = (p: Promise<unknown>) => p.then(() => 'OK', (e) => (e as { code?: string }).code ?? String(e));
@@ -195,19 +196,25 @@ describe('consent (Ruling 6)', () => {
 describe('form actions, replay and caps', () => {
   it('adds the contact to the form list, enrols the sequence and emits form.submitted once', async () => {
     const list = await create(w.owner, 'List', { Name: uniq('LG list'), Kind: 'Static' }, SYS);
-    const seq = await createSequence(w.owner, { name: uniq('LG nurture'), kind: 'Marketing', subscriptionTypeId: typeId });
-    await saveStep(w.owner, seq.Id as string, { stepNumber: 1, type: 'Task', delayMinutes: 60, taskTitle: 'Follow up on the LinkedIn lead' });
-    await activateSequence(w.owner, seq.Id as string);
+    // #42 (Q1): a form still naming a (legacy) marketing sequence enrols nobody in it; the form.submitted signal starts a journey instead.
+    const seq = { Id: (await seedLegacyMarketingSequence(w.owner, { name: uniq('LG nurture'), subscriptionTypeId: typeId,
+      steps: [{ stepNumber: 1, type: 'Task', delayMinutes: 60, taskTitle: 'Follow up on the LinkedIn lead' }] })).sequenceId };
     const l = lead();
     const s = await setup([l], { formExtra: { ListId: list.Id, SequenceId: seq.Id } });
+    const journey = await createAutomation(w.owner, { name: uniq('LG journey'), kind: 'Journey', subjectType: 'Contact',
+      triggers: [{ id: 'f', kind: 'form.submitted', formId: s.form.Id as string }],
+      graph: { start: 'w', steps: { w: { id: 'w', type: 'wait', config: { minutes: 600 }, next: 'end' }, end: { id: 'end', type: 'exit', config: {} } } } });
+    await activateAutomation(w.owner, journey.Id as string);
     await sync(s.lgf.Id as string);
     const c = await contactBy(emailOf(l));
     expect(await rows(db(), sql`select 1 from "list_member" where "list_id" = ${list.Id} and "contact_id" = ${c.id} and "removed_at" is null`)).toHaveLength(1);
-    expect(await rows(db(), sql`select 1 from "enrollment" where "sequence_id" = ${seq.Id} and "contact_id" = ${c.id}`)).toHaveLength(1);
+    expect(await rows(db(), sql`select 1 from "enrollment" where "sequence_id" = ${seq.Id} and "contact_id" = ${c.id}`)).toHaveLength(0);
     const [sub] = await subs(s.form.Id as string);
     const sig = await rows<Row>(db(), sql`select * from "automation_signal" where "kind" = 'form.submitted' and "contact_id" = ${c.id}`);
     expect(sig).toHaveLength(1);
     expect(sig[0]).toMatchObject({ dedupe_key: `form:${String(sub!.id)}` });
+    await matchSignals(w.owner, { now: NOW });
+    expect(await rows(db(), sql`select 1 from "automation_run" where "automation_id" = ${journey.Id} and "contact_id" = ${c.id}`)).toHaveLength(1);
     expect(await rows(db(), sql`select 1 from "web_event" where "contact_id" = ${c.id} and "type" = 'FormSubmit'`)).toHaveLength(1);
   });
 

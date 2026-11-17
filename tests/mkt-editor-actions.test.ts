@@ -1,7 +1,7 @@
 /** Package 2.9: the editor's server-side handlers (the server actions are thin wrappers over these). */
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
-  createEmailFor, listVersionsFor, previewFor, restoreFor, saveDraft, saveVersionFor,
+  createEmailFor, listVersionsFor, previewDraftFor, previewFor, restoreFor, saveDraft, saveVersionFor,
 } from '../src/app/(app)/marketing/emails/handlers';
 import { create, get, query } from '../src/platform/records';
 import { addUser, world, type World } from './helpers';
@@ -80,5 +80,24 @@ describe('versions and preview', () => {
       expect(p.html.length).toBeGreaterThan(0);
     }
     expect((await query(w.owner, 'Send', {})).records.length).toBe(before);
+  });
+
+  it('live preview (6.F): shows the autosaved draft before any version and after edits, and never writes a Send', async () => {
+    const e = await createEmailFor(w.owner, { name: 'Editor live preview', kind: 'Designed' });
+    const draft = (heading: string) => ({ ...good, blocks: { ...good.blocks, h: { type: 'heading', props: { text: heading, level: 1 } } } });
+    await saveDraft(w.owner, e.Id as string, { document: draft('First draft heading'), subject: 'Draft subject' });
+    const before = (await query(w.owner, 'Send', {})).records.length;
+    const first = await previewDraftFor(w.owner, { emailId: e.Id as string, contactId, mode: 'desktop' });
+    expect(first.html).toContain('First draft heading');
+    expect(first.subject).toBe('Draft subject');
+    await saveVersionFor(w.owner, e.Id as string);
+    await saveDraft(w.owner, e.Id as string, { document: draft('Edited after the version') });
+    for (const mode of ['desktop', 'mobile', 'dark', 'text'] as const) {
+      const p = await previewDraftFor(w.owner, { emailId: e.Id as string, contactId, mode });
+      expect(mode === 'text' ? p.text : p.html).toContain('Edited after the version');
+    }
+    expect((await previewFor(w.owner, { emailId: e.Id as string, contactId, mode: 'desktop' })).html).toContain('First draft heading');
+    expect((await query(w.owner, 'Send', {})).records.length).toBe(before);
+    expect((await listVersionsFor(w.owner, e.Id as string)).map((v) => v.versionNumber)).toEqual([1]);
   });
 });

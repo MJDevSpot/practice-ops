@@ -68,7 +68,9 @@ export function useAct() {
 }
 
 /** Pages that use the whole width instead of the 1180px column (side padding stays). A page opts out by listing its path here. */
-const FULL_WIDTH = ['/crm/pipeline'];
+const FULL_WIDTH = ['/crm/pipeline', '/board'];
+/** Record pages with three columns (details, timeline, related) get a wider column than a plain list or form. */
+const WIDE = ['/accounts/', '/crm/contacts/', '/crm/deals/'];
 
 const NAV = [
   { href: '/', label: 'Home', icon: House }, { href: '/time', label: 'Time', icon: Clock }, { href: '/board', label: 'Board', icon: SquareKanban },
@@ -104,6 +106,17 @@ export function Shell({ user, period, timer, data, devUsers, signOut, children }
   }, []);
   const active = (href: string) => (href === '/' ? path === '/' : path.startsWith(href));
   const monthName = new Date(`${period.name}-15T00:00:00Z`).toLocaleString('en-US', { month: 'long', timeZone: 'UTC' });
+
+  const card = (t: Toast) => (
+    <div key={t.id} className={cx('pointer-events-auto flex animate-rise items-start gap-3 rounded-lg border bg-surface p-3.5 shadow-pop', t.tone === 'error' ? 'border-signal/40' : 'border-rule')}>
+      <div className="min-w-0 flex-1">
+        <div className={cx('text-[15px] font-semibold', t.tone === 'error' && 'text-signal')}>{t.title}</div>
+        {t.body && <div className="mt-0.5 text-[14px] text-ink-soft">{t.body}</div>}
+      </div>
+      {t.action && <Button size="sm" onClick={() => { t.action!.run(); setToasts((ts) => ts.filter((x) => x.id !== t.id)); }}>{t.action.label}</Button>}
+      <button aria-label="Dismiss" className="text-ink-soft hover:text-ink" onClick={() => setToasts((ts) => ts.filter((x) => x.id !== t.id))}><X className="size-4" /></button>
+    </div>
+  );
 
   return (
     <ToastCtx.Provider value={push}>
@@ -152,7 +165,7 @@ export function Shell({ user, period, timer, data, devUsers, signOut, children }
             </button>
             <div className="ml-auto"><TimerChip timer={timer} data={data} /></div>
           </div>
-          <main id="main" className={cx('mx-auto w-full flex-1 px-4 pb-24 pt-8 md:px-10 md:pb-16', !FULL_WIDTH.some((p) => path === p || path.startsWith(`${p}/`)) && 'max-w-[1180px]')}>{children}</main>
+          <main id="main" className={cx('mx-auto w-full flex-1 px-4 pb-24 pt-8 md:px-10 md:pb-16', !FULL_WIDTH.some((p) => path === p || path.startsWith(`${p}/`)) && (WIDE.some((p) => path.startsWith(p)) ? 'max-w-[1480px]' : 'max-w-[1180px]'))}>{children}</main>
         </div>
       </div>
 
@@ -166,17 +179,9 @@ export function Shell({ user, period, timer, data, devUsers, signOut, children }
       </nav>
 
       {open && <Palette open={open} setOpen={setOpen} data={data} />}
-      <div className="pointer-events-none fixed bottom-20 right-4 z-50 flex w-[min(380px,calc(100vw-2rem))] flex-col gap-2 md:bottom-6 md:right-6" role="status" aria-live="polite">
-        {toasts.map((t) => (
-          <div key={t.id} className={cx('pointer-events-auto flex animate-rise items-start gap-3 rounded-lg border bg-surface p-3.5 shadow-pop', t.tone === 'error' ? 'border-signal/40' : 'border-rule')}>
-            <div className="min-w-0 flex-1">
-              <div className={cx('text-[15px] font-semibold', t.tone === 'error' && 'text-signal')}>{t.title}</div>
-              {t.body && <div className="mt-0.5 text-[14px] text-ink-soft">{t.body}</div>}
-            </div>
-            {t.action && <Button size="sm" onClick={() => { t.action!.run(); setToasts((ts) => ts.filter((x) => x.id !== t.id)); }}>{t.action.label}</Button>}
-            <button aria-label="Dismiss" className="text-ink-soft hover:text-ink" onClick={() => setToasts((ts) => ts.filter((x) => x.id !== t.id))}><X className="size-4" /></button>
-          </div>
-        ))}
+      <div className="pointer-events-none fixed bottom-20 right-4 z-50 flex w-[min(380px,calc(100vw-2rem))] flex-col gap-2 md:bottom-6 md:right-6">
+        <div role="status" aria-live="polite" className="flex flex-col gap-2">{toasts.filter((t) => t.tone !== 'error').map(card)}</div>
+        <div role="alert" aria-live="assertive" className="flex flex-col gap-2">{toasts.filter((t) => t.tone === 'error').map(card)}</div>
       </div>
       </PaletteProvider>
     </ToastCtx.Provider>

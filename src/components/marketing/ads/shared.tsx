@@ -1,6 +1,7 @@
 'use client';
 
 import { Button } from '@/components/ui';
+import { useModalFocus } from '@/components/use-modal-focus';
 
 export type Row = Record<string, unknown>;
 export type Opt = { id: string; name: string };
@@ -12,13 +13,14 @@ export const when = (v: unknown) => (v ? `${new Date(text(v)).toISOString().slic
 
 /** An inline confirm box. Everything shown is plain text (third-party names are never rendered as HTML). */
 export function ConfirmBox({ title, lines, busy, onConfirm, onCancel }: { title: string; lines: string[]; busy: boolean; onConfirm: () => void; onCancel: () => void }) {
+  const { ref, onKeyDown } = useModalFocus<HTMLDivElement>(onCancel);
   return (
-    <div role="alertdialog" aria-label={title} className="my-3 rounded-md border border-rule bg-surface p-4 text-left shadow-card">
+    <div ref={ref} onKeyDown={onKeyDown} role="alertdialog" aria-modal="true" aria-label={title} tabIndex={-1} className="my-3 rounded-md border border-rule bg-surface p-4 text-left shadow-card">
       <p className="mb-2 text-[15px] font-semibold text-ink">{title}</p>
       <ul className="mb-3 list-disc pl-5 text-[15px] text-ink-soft">{lines.map((l) => <li key={l}>{l}</li>)}</ul>
       <div className="flex gap-2">
         <Button variant="decision" size="sm" disabled={busy} onClick={onConfirm}>Confirm</Button>
-        <Button size="sm" disabled={busy} onClick={onCancel}>Cancel</Button>
+        <Button size="sm" data-autofocus="" disabled={busy} onClick={onCancel}>Cancel</Button>
       </div>
     </div>
   );

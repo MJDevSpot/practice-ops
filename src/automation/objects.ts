@@ -13,7 +13,7 @@ export const AUTOMATION_KINDS = ['Rule', 'Journey', 'AssetAction'] as const;
 export const SUBJECT_TYPES = ['Contact', 'Deal', 'Account'] as const;
 export const AUTOMATION_STATUSES = ['Draft', 'Active', 'Paused', 'Archived'] as const;
 export const RUN_STATUSES = ['Active', 'Waiting', 'Completed', 'Exited', 'Failed'] as const;
-export const RUN_EXIT_REASONS = ['Completed', 'Goal', 'Suppressed', 'Manual', 'StepRemoved', 'Archived', 'Failed'] as const;
+export const RUN_EXIT_REASONS = ['Completed', 'Goal', 'Suppressed', 'Manual', 'StepRemoved', 'Archived', 'Failed', 'Replied', 'Booked', 'DealCreated', 'NoLongerMatching'] as const;
 export const STEP_OUTCOMES = ['Done', 'Yes', 'No', 'Waiting', 'TimedOut', 'Blocked', 'Skipped', 'Failed'] as const;
 export const SIGNAL_STATUSES = ['Pending', 'Matched', 'Ignored'] as const;
 
@@ -31,6 +31,15 @@ export const AUTO_OBJECTS: ObjectDef[] = [
       SuppressionListId: f.ref('List', { label: 'Suppression list' }), SuppressionSegmentId: f.ref('Segment', { label: 'Suppression segment' }),
       Goal: f.json({ help: 'Segment rule; a contact who matches leaves with reason Goal.' }),
       CurrentVersion: f.int({ ...c, default: 0 }), CampaignId: f.ref('Campaign'),
+      // Phase 7 (#42): journey exits, timing and wider suppression. Missing means today's behaviour.
+      Exits: f.json({ help: 'JourneyExits: { reply, meeting, dealCreated, companyWide } booleans; missing means all off.' }),
+      ExitRules: f.json({ help: 'SequenceExitRules shape: { onReply: email | text | any }; default any.' }),
+      Window: f.json({ help: '{ days: [1..7], startMinute, endMinute } in the contact time zone; missing means any time.' }),
+      PauseDates: f.json({ help: '[{ from, to }] dates, inclusive; sends wait until after.' }),
+      LeaveWhenNoLongerMatching: f.bool({ default: false, help: 'Segment-triggered journeys: exit when the contact leaves the segment.' }),
+      SuppressionListIds: f.json({ help: 'Extra suppression lists (string[]), read with SuppressionListId.' }),
+      SuppressionSegmentIds: f.json({ help: 'Extra suppression segments (string[]), read with SuppressionSegmentId.' }),
+      ReplyMatch: f.pick(['Thread', 'AnyInbound'], { help: 'Phase 8: Thread counts only replies to this journey\'s messages; blank means AnyInbound (journeys before Phase 8).' }),
       ActivatedById: f.ref('User', { ...c, label: 'Activated by' }), ActivatedAt: f.datetime(c),
       Active: f.int({ ...c, default: 0 }), Completed: f.int({ ...c, default: 0 }), Exited: f.int({ ...c, default: 0 }),
     },

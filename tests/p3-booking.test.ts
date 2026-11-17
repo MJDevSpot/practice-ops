@@ -6,7 +6,7 @@ import { rows, type Row } from '../src/db/client';
 import { timeline } from '../src/crm/timeline';
 import { createGoogleProvider, finishConnect, setMailboxProvider, startConnect, type GoogleFetch } from '../src/integrations/mailbox';
 import { fakeProvider, setEmailChannel } from '../src/integrations/ses';
-import { setBotVerifier } from '../src/integrations/turnstile';
+import { renderToken, setBotVerifier } from '../src/integrations/turnstile';
 import { book, bookingForManage, cancelBooking, releaseExpiredHolds, saveBookingPage, slots } from '../src/marketing/booking';
 import type { Ctx } from '../src/platform/context';
 import { listSchedules } from '../src/platform/jobs';
@@ -555,7 +555,7 @@ describe('public routes', () => {
 
   it('POST book (form post) confirms with a manage link; manage GET changes nothing; manage POST cancels', async () => {
     const page = await livePage();
-    const body = new URLSearchParams({ startAt: '2026-11-18T15:00:00Z', timeZone: 'America/Chicago', name: 'Route Booker', email: addr(), clientKey: ck(), topic: 'Pricing' });
+    const body = new URLSearchParams({ startAt: '2026-11-18T15:00:00Z', timeZone: 'America/Chicago', name: 'Route Booker', email: addr(), clientKey: ck(), topic: 'Pricing', renderedAt: renderToken(new Date(NOW.getTime() - 10_000)) });
     const res = (await bookPost(new Request(`${LINKS}/p/b/${String(page.Slug)}/book`, { method: 'POST', body, headers: { 'content-type': 'application/x-www-form-urlencoded' } }), h())) as Response;
     expect(res.status).toBe(200);
     const html = await res.text();
@@ -576,7 +576,7 @@ describe('public routes', () => {
   it('POST book of a taken slot shows "That time is no longer available"', async () => {
     const page = await livePage();
     await book(ctx.db, page.Slug as string, input('2026-11-18T16:00:00Z'));
-    const body = JSON.stringify({ startAt: '2026-11-18T16:00:00Z', timeZone: 'UTC', name: 'Late', email: addr(), clientKey: ck(), answers: { topic: 'x' } });
+    const body = JSON.stringify({ startAt: '2026-11-18T16:00:00Z', timeZone: 'UTC', name: 'Late', email: addr(), clientKey: ck(), answers: { topic: 'x' }, renderedAt: renderToken(new Date(NOW.getTime() - 10_000)) });
     const res = (await bookPost(new Request(`${LINKS}/p/b/${String(page.Slug)}/book`, { method: 'POST', body, headers: { 'content-type': 'application/json' } }), h())) as Response;
     expect(res.status).toBe(409);
     expect(await res.json()).toMatchObject({ ok: false, error: { code: 'CONFLICT', message: 'That time is no longer available.' } });

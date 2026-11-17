@@ -3,9 +3,12 @@ import { sql, type SQL } from 'drizzle-orm';
 import { registerTimelineSource, type TimelineItem } from '../crm/timeline';
 import { rows, type Row } from '../db/client';
 import { has, need, type Ctx } from '../platform/context';
+import { notFound } from '../platform/errors';
 import { OBJECTS } from '../platform/objects';
+import type { RollupRow } from '../ops/p6-types';
 import * as rec from '../platform/records';
 import { TEXT_EVENT_SQL } from './broadcast';
+import { liveRollups, readRollups } from './rollups';
 
 const ISO = (c: string) => `to_char(${c} at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')`;
 const num = (v: unknown) => Number(v ?? 0);
@@ -28,10 +31,19 @@ const COUNTERS = `
   count(*) filter (where s."delivered_at" is not null) as "delivered",
   count(*) filter (where s."bounced_at" is not null) as "bounced",
   count(*) filter (where s."complained_at" is not null) as "complained",
-  count(*) filter (where ${humanEvent('Opened')}) as "opened",
-  count(*) filter (where ${humanEvent('Clicked')}) as "clicked",
+  count(*) filter (where h."opened") as "opened",
+  count(*) filter (where h."clicked") as "clicked",
   count(*) filter (where s."unsubscribed_at" is not null) as "unsubscribed",
   count(*) filter (where s."replied_at" is not null) as "replied"`;
+/**
+ * The Sends of one broadcast with their human open and click flags, from ONE pass over the broadcast's events (no
+ * per-Send probes, P7). The Send's first_open_at and first_click_at columns are not used: the event writer leaves them
+ * unset for SES-sourced events, so they would change the numbers. Same definition as `humanEvent`.
+ */
+const humanFlags = (broadcastId: string): SQL => sql`"send" s left join (
+    select e."send_id", bool_or(e."type" = 'Opened') as "opened", bool_or(e."type" = 'Clicked') as "clicked" from "message_event" e
+    where e."send_id" in (select s2."id" from "send" s2 where s2."broadcast_id" = ${broadcastId}) and e."type" in ('Opened', 'Clicked') and ${sql.raw(HUMAN)}
+    group by e."send_id") h on h."send_id" = s."id"`;
 const KEYS = ['recipients', 'queued', 'blocked', 'sent', 'delivered', 'bounced', 'complained', 'opened', 'clicked', 'unsubscribed', 'replied'] as const;
 const pick = (r: Row): Record<string, number> => Object.fromEntries(KEYS.map((k) => [k, num(r[k])]));
 
@@ -61,12 +73,45 @@ export function maskPhone(phone: unknown): string | null {
  * clicks are unique sends with a human event: bot and machine-open events are excluded. `byVariant` repeats the totals
  * per A/B variant ("default" when none); `skips` counts blocked sends by BlockReason. Needs marketing.view.
  */
-export async function broadcastReport(ctx: Ctx, id: string): Promise<{ totals: Record<string, number>; byVariant: Record<string, Record<string, number>>; skips: Record<string, number> }> {
+export async function broadcastReport(ctx: Ctx, id: string): Promise<BroadcastReport> {
   need(ctx, 'marketing.view');
   const b = await rec.get(ctx, 'Broadcast', id);
   if (b.Medium === 'Text') return textBroadcastReport(ctx, id);
-  const [totals] = await rows<Row>(ctx.db, sql`select ${sql.raw(COUNTERS)} from "send" s where s."broadcast_id" = ${id}`);
-  const variants = await rows<Row>(ctx.db, sql`select coalesce(nullif(s."variant", ''), 'default') as "variant", ${sql.raw(COUNTERS)} from "send" s
+  // One statement: the counters per variant, each Send's flags probed from that Send only (P8.7). Every counter is a
+  // count over disjoint variant groups, so the totals are their sums.
+  const variants = await rows<Row>(ctx.db, sql`select ${sql.raw(VARIANT)} as "variant", ${sql.raw(COUNTERS)} from "send" s ${sql.raw(FLAGS_OF_SEND)}
+    where s."broadcast_id" = ${id} group by 1 order by 1`);
+  const skipped = await rows<Row>(ctx.db, sql`select s."block_reason" as "reason", count(*) as "n" from "send" s
+    where s."broadcast_id" = ${id} and s."status" = 'Blocked' group by 1 order by 1`);
+  const byVariant = Object.fromEntries(variants.map((v) => [String(v.variant), pick(v)]));
+  return {
+    totals: Object.values(byVariant).reduce(addInto, pick({})),
+    byVariant,
+    skips: Object.fromEntries(skipped.map((s) => [String(s.reason ?? 'unknown'), num(s.n)])),
+  };
+}
+
+const VARIANT = `coalesce(nullif(s."variant", ''), 'default')`;
+/** A Send's human open and click flags (same definition as `humanFlags`), read through ix_message_event_send for that Send only. */
+const FLAGS_OF_SEND = `left join lateral (select bool_or(e."type" = 'Opened') as "opened", bool_or(e."type" = 'Clicked') as "clicked"
+    from "message_event" e where e."send_id" = s."id" and e."type" in ('Opened', 'Clicked') and ${HUMAN}) h on true`;
+const addInto = (acc: Record<string, number>, r: Record<string, number>): Record<string, number> => {
+  for (const [k, v] of Object.entries(r)) acc[k] = (acc[k] ?? 0) + v;
+  return acc;
+};
+/** Blocked Sends keep their BlockReason; every other Send groups under null (its `blocked` count is then the unknown skips). */
+const SKIP_REASON = `case when s."status" = 'Blocked' then s."block_reason" end`;
+const SEND_COUNTERS = COUNTERS.replace(/count\(\*\) filter \(where h\."(opened|clicked)"\)/g, '0');
+
+type BroadcastReport = { totals: Record<string, number>; byVariant: Record<string, Record<string, number>>; skips: Record<string, number> };
+
+/** The P7 broadcast report (one statement for totals, one for variants), kept only so tests can prove the new one equal. */
+export async function _legacyBroadcastReport(ctx: Ctx, id: string): Promise<BroadcastReport> {
+  need(ctx, 'marketing.view');
+  const b = await rec.get(ctx, 'Broadcast', id);
+  if (b.Medium === 'Text') return textBroadcastReport(ctx, id);
+  const [totals] = await rows<Row>(ctx.db, sql`select ${sql.raw(COUNTERS)} from ${humanFlags(id)} where s."broadcast_id" = ${id}`);
+  const variants = await rows<Row>(ctx.db, sql`select coalesce(nullif(s."variant", ''), 'default') as "variant", ${sql.raw(COUNTERS)} from ${humanFlags(id)}
     where s."broadcast_id" = ${id} group by 1 order by 1`);
   const skipped = await rows<Row>(ctx.db, sql`select s."block_reason" as "reason", count(*) as "n" from "send" s
     where s."broadcast_id" = ${id} and s."status" = 'Blocked' group by 1 order by 1`);
@@ -95,9 +140,70 @@ export async function campaignReport(ctx: Ctx, campaignId: string): Promise<{ br
   await rec.get(ctx, 'Campaign', campaignId);
   const found = await rows<Row>(ctx.db, sql`select "id", "name", "medium", "status", ${sql.raw(ISO('"scheduled_at"'))} as "at" from "broadcast"
     where "campaign_id" = ${campaignId} and not "is_deleted" order by "scheduled_at" nulls last, "id"`);
+  if (!found.length) return { broadcasts: [] };
+  const medium = await broadcastsAsGet(ctx, found);
+  const isText = (b: Row) => medium.get(String(b.id)) === 'Text';
+  const totals = new Map<string, Record<string, number>>(found.map((b) => [String(b.id), isText(b) ? pickText({}) : pick({})]));
+  const skips = new Map<string, Record<string, number>>(found.map((b) => [String(b.id), {}]));
+  const list = (bs: Row[]) => sql.join(bs.map((b) => sql`${String(b.id)}`), sql`, `);
+  const email = found.filter((b) => !isText(b));
+  const text = found.filter(isText);
+  // All email broadcasts in one statement (P8.7): the Send counters and skip reasons from one pass over their Sends, and
+  // the unique Sends with a human open or click from their events.
+  const grouped: Row[] = [];
+  if (email.length) {
+    grouped.push(...await rows<Row>(ctx.db, sql`select 'S' as "k", s."broadcast_id" as "b", ${sql.raw(SKIP_REASON)} as "reason", ${sql.raw(SEND_COUNTERS)}
+      from "send" s where s."broadcast_id" in (${list(email)}) group by 2, 3
+      union all
+      select 'E', x."b", null, 0, 0, 0, 0, 0, 0, 0, count(*) filter (where x."o"), count(*) filter (where x."c"), 0, 0 from (
+        select s."broadcast_id" as "b", e."send_id", bool_or(e."type" = 'Opened') as "o", bool_or(e."type" = 'Clicked') as "c"
+        from "message_event" e join "send" s on s."id" = e."send_id"
+        where s."broadcast_id" in (${list(email)}) and e."type" in ('Opened', 'Clicked') and ${sql.raw(HUMAN)} group by 1, 2) x group by 2
+      order by 1, 2, 3`));
+  }
+  if (text.length) {
+    grouped.push(...(await rows<Row>(ctx.db, sql`select 'T' as "k", s."broadcast_id" as "b", ${sql.raw(SKIP_REASON)} as "reason", ${sql.raw(TEXT_COUNTERS)}
+      from "send" s where s."broadcast_id" in (${list(text)}) group by 2, 3 order by 2, 3`)));
+  }
+  for (const r of grouped) {
+    const id = String(r.b);
+    addInto(totals.get(id)!, r.k === 'T' ? pickText(r) : pick(r));
+    if (r.k !== 'E' && num(r.blocked) > 0) skips.get(id)![String(r.reason ?? 'unknown')] = num(r.blocked);
+  }
+  return {
+    broadcasts: found.map((b) => ({
+      Id: b.id, Name: b.name, Medium: b.medium ?? 'Email', Status: b.status, ScheduledAt: b.at, totals: totals.get(String(b.id)), skips: skips.get(String(b.id)),
+    })),
+  };
+}
+
+/**
+ * What `rec.get` checked for each listed broadcast, without a statement per broadcast: Broadcasts are readable, each is in
+ * the caller's row scope (else NOT_FOUND for the first that is not), and its Medium is shown only when the field is visible.
+ */
+async function broadcastsAsGet(ctx: Ctx, found: Row[]): Promise<Map<string, unknown>> {
+  const o = OBJECTS.Broadcast!;
+  rec.assertReadable(ctx, o);
+  const scope = rec.rowScope(ctx, o);
+  if (scope.length) {
+    const seen = new Set((await rows<{ id: string }>(ctx.db, sql`select "id" from "broadcast"
+      where "id" in (${sql.join(found.map((b) => sql`${String(b.id)}`), sql`, `)}) and ${sql.join(scope, sql` and `)}`)).map((r) => r.id));
+    const missing = found.find((b) => !seen.has(String(b.id)));
+    if (missing) throw notFound(o.label.toLowerCase(), String(missing.id));
+  }
+  const shown = o.fields.Medium && rec.canSee(ctx, o.fields.Medium);
+  return new Map(found.map((b) => [String(b.id), shown ? b.medium : undefined]));
+}
+
+/** The P7 campaign report (the legacy broadcast report once per broadcast), kept only so tests can prove the new one equal. */
+export async function _legacyCampaignReport(ctx: Ctx, campaignId: string): Promise<{ broadcasts: Row[] }> {
+  need(ctx, 'marketing.view');
+  await rec.get(ctx, 'Campaign', campaignId);
+  const found = await rows<Row>(ctx.db, sql`select "id", "name", "medium", "status", ${sql.raw(ISO('"scheduled_at"'))} as "at" from "broadcast"
+    where "campaign_id" = ${campaignId} and not "is_deleted" order by "scheduled_at" nulls last, "id"`);
   const out: Row[] = [];
   for (const b of found) {
-    const r = await broadcastReport(ctx, b.id as string);
+    const r = await _legacyBroadcastReport(ctx, b.id as string);
     out.push({ Id: b.id, Name: b.name, Medium: b.medium ?? 'Email', Status: b.status, ScheduledAt: b.at, totals: r.totals, skips: r.skips });
   }
   return { broadcasts: out };
@@ -293,3 +399,40 @@ registerTimelineSource('marketing', async (ctx, input): Promise<TimelineItem[]> 
     return { kind: 'email-send', id: String(r.Id), at: String(when), record: { ...rest, LatestEvent: EventType ? { Type: EventType, OccurredAt: EventAt } : null } };
   });
 });
+
+const RANGE_DAYS_LIVE = 31;
+const RANGE_FOOTNOTE = 'Ranges over 31 days are read from hourly rollups, so the latest figures can be up to an hour behind.';
+const FACTS = ['sent', 'delivered', 'opened', 'clicked', 'bounced', 'complained', 'unsubscribed', 'replied', 'failed'] as const;
+const KEY_COL = { campaign: 'campaign_id', broadcast: 'broadcast_id', sequence: 'sequence_id', automation: 'automation_id', day: 'day' } as const;
+const dayNum = (d: string) => Math.round(Date.parse(`${d.slice(0, 10)}T00:00:00Z`) / 86_400_000);
+
+/**
+ * Daily counts for a date range (inclusive, UTC days), grouped by campaign, broadcast, sequence, automation or day, with
+ * the rollup definitions: Sent and Failed by the day the Send went out, every other count the distinct Sends with that
+ * event on the event's day, bot and machine events left out. Ranges of 31 days or fewer are counted from live Sends and
+ * events; longer ranges read MarketingRollupDaily (built hourly, so `footnote` says the latest figures can lag by up to
+ * an hour). `force` picks the source for comparison. The two sources give identical numbers. Needs marketing.view.
+ */
+export async function rangeReport(ctx: Ctx, q: { from: string; to: string; by: 'campaign' | 'broadcast' | 'sequence' | 'automation' | 'day'; medium?: string; force?: 'live' | 'rollup' }): Promise<{ rows: RollupRow[]; source: 'live' | 'rollup'; footnote: string }> {
+  need(ctx, 'marketing.view');
+  const span = dayNum(q.to) - dayNum(q.from) + 1;
+  const source = q.force ?? (span > RANGE_DAYS_LIVE ? 'rollup' : 'live');
+  if (source === 'rollup') return { rows: await readRollups(ctx, q), source, footnote: RANGE_FOOTNOTE };
+  const col = KEY_COL[q.by];
+  if (!col) throw new Error('Group the report by campaign, broadcast, sequence, automation or day.');
+  const out = new Map<string, Record<string, unknown>>();
+  for (const r of await liveRollups(ctx, q.from.slice(0, 10), q.to.slice(0, 10))) {
+    if (q.medium && r.medium !== q.medium) continue;
+    const key = String(r[col] ?? '');
+    if (!key && q.by !== 'day') continue;
+    let row = out.get(key);
+    if (!row) {
+      row = { key, ...(q.by === 'day' ? { day: key } : {}), ...(q.medium ? { medium: q.medium } : {}), ...Object.fromEntries(FACTS.map((f) => [f, 0])) };
+      out.set(key, row);
+    }
+    const kind = String(r.kind).toLowerCase();
+    row[kind] = num(row[kind]) + num(r.n);
+  }
+  const sorted = [...out.values()].sort((a, b) => (String(a.key) < String(b.key) ? -1 : String(a.key) > String(b.key) ? 1 : 0));
+  return { rows: sorted as unknown as RollupRow[], source, footnote: '' };
+}

@@ -8,14 +8,37 @@ import { useAct } from '@/components/shell';
 import { Button, Card, cx } from '@/components/ui';
 import { previewRulesAction, refreshSegmentAction, saveSegmentAction, snapshotAction } from '../actions';
 import {
-  blankField, childPath, emptyTree, ENGAGEMENT, fromRule, nextKey, OPS, ownsError, toRule, type RuleField, type UiNode,
+  blankField, childPath, emptyTree, ENGAGEMENT, fromRule, isDateKind, NEW_NODES, nextKey, OPAQUE_LABEL, OPS, ownsError, RELATIVE_OPS, SCORE_DIMENSIONS, toRule,
+  WEB_TYPES, type RuleField, type UiNode,
 } from './rule-logic';
 
 interface Props {
   segment: { id: string; name: string; description: string; refreshMinutes: number; rules: unknown; memberCount: number | null; refreshedAt: string | null } | null;
   fields: RuleField[];
   lists: { id: string; name: string }[];
+  /** Choices for the pickers; each is { id, name }. A picker is empty when the caller cannot read that object. */
+  pickers: { emails: Choice[]; segments: Choice[]; journeys: Choice[]; sequences: Choice[]; subscriptionTypes: Choice[]; scoringModels: Choice[] };
   canEdit: boolean;
+}
+type Choice = { id: string; name: string };
+const ADD_KINDS: { value: string; label: string }[] = [
+  { value: 'web', label: 'Website activity' }, { value: 'score', label: 'Lead score' }, { value: 'inSegment', label: 'Member of a segment' },
+  { value: 'subscription', label: 'Opted out' }, { value: 'inJourney', label: 'In a journey' }, { value: 'inSequence', label: 'In a sequence' },
+];
+const WEB_FIELDS: { key: string; label: string }[] = [
+  { key: 'pathPrefix', label: 'Page starts with' }, { key: 'name', label: 'Event name' }, { key: 'formId', label: 'Form Id' }, { key: 'linkId', label: 'Link Id' },
+];
+
+/** A picker for one object, keeping a saved Id that is not in the list (the caller may not see it) so nothing is lost on save. */
+function PickSelect(p: { label: string; value: string; options: Choice[]; blank: string; disabled: boolean; onChange: (v: string) => void; className?: string }) {
+  const known = !p.value || p.options.some((o) => o.id === p.value);
+  return (
+    <select aria-label={p.label} className={p.className ?? 'field w-full sm:w-64'} disabled={p.disabled} value={p.value} onChange={(e) => p.onChange(e.target.value)}>
+      <option value="">{p.blank}</option>
+      {!known && <option value={p.value}>{p.value}</option>}
+      {p.options.map((o) => <option key={o.id} value={o.id}>{o.name}</option>)}
+    </select>
+  );
 }
 type Err = { message: string; hint?: string; path?: string };
 type Preview = { count: number; sample: Record<string, unknown>[] };
@@ -34,8 +57,8 @@ function edit(tree: UiNode, key: string, fn: (n: UiNode) => UiNode | null): UiNo
   return tree;
 }
 
-function NodeView(p: { node: UiNode; path: string; tree: UiNode; setTree: (t: UiNode) => void; fields: RuleField[]; lists: Props['lists']; err: Err | null; disabled: boolean; root?: boolean }) {
-  const { node, path, tree, setTree, fields, lists, err, disabled } = p;
+function NodeView(p: { node: UiNode; path: string; tree: UiNode; setTree: (t: UiNode) => void; fields: RuleField[]; lists: Props['lists']; pickers: Props['pickers']; selfId: string | null; err: Err | null; disabled: boolean; root?: boolean }) {
+  const { node, path, tree, setTree, fields, lists, pickers, selfId, err, disabled } = p;
   const mine = err && ownsError(node, path, err.path) ? err : null;
   const patch = (fn: (n: UiNode) => UiNode | null) => setTree(edit(tree, node.key, fn));
   const field = node.k === 'field' ? fields.find((f) => f.name === node.field) : undefined;
@@ -63,7 +86,11 @@ function NodeView(p: { node: UiNode; path: string; tree: UiNode; setTree: (t: Ui
               <Button size="sm" variant="ghost" onClick={() => patch((n) => (n.k === 'all' || n.k === 'any' ? { ...n, items: [...n.items, { key: nextKey(), k: 'all', items: [blankField()] }] } : n))}><Plus className="size-4" aria-hidden /> Group</Button>
               <Button size="sm" variant="ghost" onClick={() => patch((n) => (n.k === 'all' || n.k === 'any' ? { ...n, items: [...n.items, { key: nextKey(), k: 'not', item: blankField() }] } : n))}><Plus className="size-4" aria-hidden /> Not</Button>
               <Button size="sm" variant="ghost" onClick={() => patch((n) => (n.k === 'all' || n.k === 'any' ? { ...n, items: [...n.items, { key: nextKey(), k: 'inList', listId: '' }] } : n))}><Plus className="size-4" aria-hidden /> In a list</Button>
-              <Button size="sm" variant="ghost" onClick={() => patch((n) => (n.k === 'all' || n.k === 'any' ? { ...n, items: [...n.items, { key: nextKey(), k: 'engagement', kind: 'opened', days: '30', emailId: '' }] } : n))}><Plus className="size-4" aria-hidden /> Engagement</Button>
+              <Button size="sm" variant="ghost" onClick={() => patch((n) => (n.k === 'all' || n.k === 'any' ? { ...n, items: [...n.items, NEW_NODES.engagement!()] } : n))}><Plus className="size-4" aria-hidden /> Engagement</Button>
+              <select aria-label="Add another kind of rule" className="field w-auto" value="" onChange={(e) => { const make = NEW_NODES[e.target.value]; if (make) patch((n) => (n.k === 'all' || n.k === 'any' ? { ...n, items: [...n.items, make()] } : n)); }}>
+                <option value="">More rules…</option>
+                {ADD_KINDS.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
+              </select>
             </div>
           )}
         </div>
@@ -76,12 +103,19 @@ function NodeView(p: { node: UiNode; path: string; tree: UiNode; setTree: (t: Ui
         <div className="mt-2 border-l-2 border-rule pl-4">{sub(node.item, childPath(path, 'not'))}</div>
       </div>
     );
+  } else if (node.k === 'opaque') {
+    body = (
+      <div role="group" aria-label={OPAQUE_LABEL} className="min-w-0">
+        <p className="text-[15px] font-semibold text-ink">{OPAQUE_LABEL}</p>
+        <pre className="mt-1 max-w-full overflow-x-auto whitespace-pre-wrap break-words rounded bg-ink/[0.04] p-2 text-[13px] text-ink-soft" tabIndex={0} aria-label="The rule, read only">{JSON.stringify(node.rule, null, 2)}</pre>
+      </div>
+    );
   } else if (node.k === 'inList') {
     body = (
       <div className="flex flex-wrap items-center gap-2">
         <span className="text-[15px] text-ink">Is in the list</span>
         <select aria-label="List" className="field w-full sm:w-64" disabled={disabled} value={node.listId} onChange={(e) => patch((n) => ({ ...n, listId: e.target.value }) as UiNode)}>
-          <option value="">Pick a list…</option>
+          <option value="">Choice a list…</option>
           {lists.map((l) => <option key={l.id} value={l.id}>{l.name}</option>)}
         </select>
       </div>
@@ -96,7 +130,83 @@ function NodeView(p: { node: UiNode; path: string; tree: UiNode; setTree: (t: Ui
         <span className="text-[15px] text-ink">in the last</span>
         <input aria-label="Days" inputMode="numeric" className="field w-20" disabled={disabled} value={node.days} onChange={(e) => patch((n) => ({ ...n, days: e.target.value }) as UiNode)} />
         <span className="text-[15px] text-ink">days</span>
-        <input aria-label="One email only (optional email Id)" placeholder="Any email (or an email Id)" className="field w-full sm:w-56" disabled={disabled} value={node.emailId} onChange={(e) => patch((n) => ({ ...n, emailId: e.target.value }) as UiNode)} />
+        <PickSelect label="One email only" value={node.emailId} options={pickers.emails} blank="Any email" disabled={disabled} className="field w-full sm:w-56" onChange={(v) => patch((n) => ({ ...n, emailId: v }) as UiNode)} />
+      </div>
+    );
+  } else if (node.k === 'web') {
+    body = (
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="text-[15px] text-ink">Website activity:</span>
+        <select aria-label="Event type" className="field w-auto" disabled={disabled} value={node.type} onChange={(e) => patch((n) => ({ ...n, type: e.target.value }) as UiNode)}>
+          {WEB_TYPES.map((t) => <option key={t} value={t}>{t}</option>)}
+        </select>
+        <span className="text-[15px] text-ink">at least</span>
+        <input aria-label="Times" inputMode="numeric" className="field w-20" disabled={disabled} value={node.minCount} onChange={(e) => patch((n) => ({ ...n, minCount: e.target.value }) as UiNode)} />
+        <span className="text-[15px] text-ink">times in the last</span>
+        <input aria-label="Days" inputMode="numeric" className="field w-20" disabled={disabled} value={node.days} onChange={(e) => patch((n) => ({ ...n, days: e.target.value }) as UiNode)} />
+        <span className="text-[15px] text-ink">days</span>
+        <div className="flex w-full flex-wrap gap-2">
+          {WEB_FIELDS.map((f) => (
+            <input key={f.key} aria-label={`${f.label} (optional)`} placeholder={`${f.label} (optional)`} className="field w-full sm:w-44" disabled={disabled} value={node.match[f.key] ?? ''}
+              onChange={(e) => patch((n) => (n.k === 'web' ? { ...n, match: { ...n.match, [f.key]: e.target.value } } : n))} />
+          ))}
+          <PickSelect label="One email only" value={node.match.emailId ?? ''} options={pickers.emails} blank="Any email" disabled={disabled} className="field w-full sm:w-44"
+            onChange={(v) => patch((n) => (n.k === 'web' ? { ...n, match: { ...n.match, emailId: v } } : n))} />
+        </div>
+      </div>
+    );
+  } else if (node.k === 'score') {
+    body = (
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="text-[15px] text-ink">Lead score</span>
+        <PickSelect label="Scoring model" value={node.modelId} options={pickers.scoringModels} blank="Default model" disabled={disabled} className="field w-full sm:w-48" onChange={(v) => patch((n) => ({ ...n, modelId: v }) as UiNode)} />
+        <select aria-label="Compare" className="field w-auto" disabled={disabled} value={node.by} onChange={(e) => patch((n) => ({ ...n, by: e.target.value }) as UiNode)}>
+          <option value="dimension">a score</option><option value="label">a label</option>
+        </select>
+        {node.by === 'label' ? (
+          <input aria-label="Label" placeholder="Label, such as Hot" className="field w-full sm:w-44" disabled={disabled} value={node.label} onChange={(e) => patch((n) => ({ ...n, label: e.target.value }) as UiNode)} />
+        ) : (
+          <>
+            <select aria-label="Score" className="field w-auto" disabled={disabled} value={node.dimension} onChange={(e) => patch((n) => ({ ...n, dimension: e.target.value }) as UiNode)}>
+              {SCORE_DIMENSIONS.map((d) => <option key={d.value} value={d.value}>{d.label}</option>)}
+            </select>
+            <select aria-label="Score comparison" className="field w-auto" disabled={disabled} value={node.op} onChange={(e) => patch((n) => ({ ...n, op: e.target.value }) as UiNode)}>
+              <option value="gte">is at least</option><option value="lt">is below</option>
+            </select>
+            <input aria-label="Points" inputMode="numeric" className="field w-24" disabled={disabled} value={node.value} onChange={(e) => patch((n) => ({ ...n, value: e.target.value }) as UiNode)} />
+          </>
+        )}
+      </div>
+    );
+  } else if (node.k === 'inSegment') {
+    body = (
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="text-[15px] text-ink">Is a member of the segment</span>
+        <PickSelect label="Segment" value={node.segmentId} options={pickers.segments.filter((s) => s.id !== selfId)} blank="Choice a segment…" disabled={disabled} onChange={(v) => patch((n) => ({ ...n, segmentId: v }) as UiNode)} />
+        <span className="w-full text-[13px] text-ink-soft">Uses that segment as of its last refresh.</span>
+      </div>
+    );
+  } else if (node.k === 'subscription') {
+    body = (
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="text-[15px] text-ink">Has opted out of</span>
+        <PickSelect label="Subscription" value={node.typeId} options={pickers.subscriptionTypes} blank="All marketing" disabled={disabled} onChange={(v) => patch((n) => ({ ...n, typeId: v }) as UiNode)} />
+      </div>
+    );
+  } else if (node.k === 'inJourney') {
+    body = (
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="text-[15px] text-ink">Is in the journey</span>
+        <PickSelect label="Journey" value={node.journeyId} options={pickers.journeys} blank="Choice a journey…" disabled={disabled} onChange={(v) => patch((n) => ({ ...n, journeyId: v }) as UiNode)} />
+        <span className="w-full text-[13px] text-ink-soft">Only people with a live run now.</span>
+      </div>
+    );
+  } else if (node.k === 'inSequence') {
+    body = (
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="text-[15px] text-ink">Is enrolled in the sequence</span>
+        <PickSelect label="Sequence" value={node.sequenceId} options={pickers.sequences} blank="Choice a sequence…" disabled={disabled} onChange={(v) => patch((n) => ({ ...n, sequenceId: v }) as UiNode)} />
+        <span className="w-full text-[13px] text-ink-soft">Only people with a live enrolment now.</span>
       </div>
     );
   } else {
@@ -108,16 +218,21 @@ function NodeView(p: { node: UiNode; path: string; tree: UiNode; setTree: (t: Ui
           {fields.map((f) => <option key={f.name} value={f.name}>{f.label}</option>)}
         </select>
         <select aria-label="Operator" className="field w-40" disabled={disabled} value={node.op} onChange={(e) => patch((n) => ({ ...n, op: e.target.value }) as UiNode)}>
-          {OPS.map((o) => <option key={o.op} value={o.op}>{o.label}</option>)}
+          {OPS.filter((o) => !RELATIVE_OPS.includes(o.op) || isDateKind(field?.kind) || o.op === node.op).map((o) => <option key={o.op} value={o.op}>{o.label}</option>)}
         </select>
-        {!noValue && (field?.kind === 'Picklist' && field.options && node.op !== 'in' ? (
+        {!noValue && RELATIVE_OPS.includes(node.op) ? (
+          <span className="flex items-center gap-2">
+            <input aria-label="Days" inputMode="numeric" placeholder="30" className="field w-24" disabled={disabled} value={node.value} onChange={(e) => patch((n) => ({ ...n, value: e.target.value }) as UiNode)} />
+            <span className="text-[15px] text-ink">days</span>
+          </span>
+        ) : !noValue && (field?.kind === 'Picklist' && field.options && node.op !== 'in' ? (
           <select aria-label="Value" className="field w-full sm:w-48" disabled={disabled} value={node.value} onChange={(e) => patch((n) => ({ ...n, value: e.target.value }) as UiNode)}>
-            <option value="">Pick…</option>
+            <option value="">Choice…</option>
             {field.options.map((o) => <option key={o} value={o}>{o}</option>)}
           </select>
         ) : field?.kind === 'Boolean' && node.op !== 'in' ? (
           <select aria-label="Value" className="field w-32" disabled={disabled} value={node.value} onChange={(e) => patch((n) => ({ ...n, value: e.target.value }) as UiNode)}>
-            <option value="">Pick…</option><option value="true">Yes</option><option value="false">No</option>
+            <option value="">Choice…</option><option value="true">Yes</option><option value="false">No</option>
           </select>
         ) : (
           <input aria-label="Value" placeholder={node.op === 'in' ? 'a, b, c' : 'Value'} className="field min-w-0 flex-1 sm:w-48" disabled={disabled} value={node.value} onChange={(e) => patch((n) => ({ ...n, value: e.target.value }) as UiNode)} />
@@ -135,7 +250,7 @@ function NodeView(p: { node: UiNode; path: string; tree: UiNode; setTree: (t: Ui
 }
 
 /** The visual rule builder with a live preview. The server validates every change and names the node that is wrong. */
-export function RuleBuilder({ segment, fields, lists, canEdit }: Props) {
+export function RuleBuilder({ segment, fields, lists, pickers, canEdit }: Props) {
   const router = useRouter();
   const act = useAct();
   const [pending, start] = useTransition();
@@ -186,7 +301,7 @@ export function RuleBuilder({ segment, fields, lists, canEdit }: Props) {
           <div><label className="label" htmlFor="seg-desc">Description</label><input id="seg-desc" className="field" disabled={!canEdit} value={description} onChange={(e) => setDescription(e.target.value)} /></div>
           <div className="max-w-[200px]"><label className="label" htmlFor="seg-min">Refresh every (minutes)</label><input id="seg-min" inputMode="numeric" className="field" disabled={!canEdit} value={minutes} onChange={(e) => setMinutes(e.target.value)} /></div>
         </Card>
-        <NodeView node={tree} path="" tree={tree} setTree={setTree} fields={fields} lists={lists} err={err} disabled={!canEdit} root />
+        <NodeView node={tree} path="" tree={tree} setTree={setTree} fields={fields} lists={lists} pickers={pickers} selfId={segment?.id ?? null} err={err} disabled={!canEdit} root />
         {topError && <p role="alert" className="text-[14px] font-semibold text-signal">{topError.message}{topError.hint ? ` ${topError.hint}` : ''}</p>}
         {canEdit && <div className="flex gap-2"><Button variant="primary" disabled={pending || !name.trim()} onClick={save}>{segment ? 'Save changes' : 'Save segment'}</Button></div>}
       </div>

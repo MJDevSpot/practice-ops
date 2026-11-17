@@ -39,7 +39,7 @@ export default async function WebsitePage({ searchParams }: { searchParams: Prom
         <Card className="mb-8 p-4">
           <h2 className="mb-2 text-[19px] text-ink">Page views by day</h2>
           <ol className="flex h-24 items-end gap-1" aria-label="Page views by day">
-            {r.byDay.map((d) => <li key={d.day} className="flex-1 rounded-t bg-navy" style={{ height: `${Math.max(4, Math.round((d.views / max) * 100))}%` }} title={`${d.day}: ${d.views}`} />)}
+            {r.byDay.map((d) => <li key={d.day} className="flex-1 rounded-t bg-navy" style={{ height: `${Math.max(4, Math.round((d.views / max) * 100))}%` }} title={`${d.day}: ${d.views}`}><span className="sr-only">{d.day}: {d.views}</span></li>)}
           </ol>
         </Card>
       )}

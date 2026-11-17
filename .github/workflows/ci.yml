@@ -8,10 +8,12 @@ permissions:
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
+# The test suite runs as four parallel shards (one runner each) beside typecheck, lint and build; the `check` job, which
+# branch protection requires, passes only when every one of them passed. One job ran it all in 10 to 14 minutes.
 jobs:
-  check:
+  static:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -22,7 +24,32 @@ jobs:
       - run: npm install --no-audit --no-fund
       - run: npm run typecheck
       - run: npm run lint
-      - run: npm test
       - run: npm run build
         env:
           NEXT_TELEMETRY_DISABLED: '1'
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm install --no-audit --no-fund
+      - run: npx vitest run --shard=${{ matrix.shard }}/4
+  check:
+    # always(): a failed or cancelled shard must fail this job, never skip it (a skipped required check counts as passed).
+    if: always()
+    needs: [static, test]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Every static and test job passed
+        run: |
+          echo "static: ${{ needs.static.result }}, test: ${{ needs.test.result }}"
+          test "${{ needs.static.result }}" = success && test "${{ needs.test.result }}" = success

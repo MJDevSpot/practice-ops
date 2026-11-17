@@ -14,7 +14,7 @@ import { OBJECTS } from '../src/platform/objects';
 import * as ledger from '../src/platform/ledger';
 import { tick as runJobs } from '../src/platform/jobs';
 import { create, remove, update } from '../src/platform/records';
-import { addUser, world, type World } from './helpers';
+import { addUser, seedLegacyMarketingSequence, seedSendingMailbox, world, type World } from './helpers';
 
 const NOW = new Date('2026-11-12T15:00:00Z');
 const MIN = 60_000;
@@ -407,7 +407,19 @@ describe('list_add / list_remove', () => {
 });
 
 // ── sequences ───────────────────────────────────────────────────────────────────────────────────
-async function sequence(): Promise<string> {
+let mailbox: string | null = null;
+/**
+ * #42 (Q1): new enrolments go to sales sequences only, so these steps run on a Sales sequence sent from the activator's own
+ * mailbox; 'Marketing' seeds a legacy marketing sequence (as a pre-Phase 7 database holds it) to check the step refuses it.
+ */
+async function sequence(kind: 'Sales' | 'Marketing' = 'Sales'): Promise<string> {
+  if (kind === 'Sales') {
+    mailbox ??= await seedSendingMailbox(o, `owner-steps-${tag()}@example.test`);
+    const s = await createSequence(o, { name: `Seq ${tag()}`, kind: 'Sales' });
+    await saveStep(o, s.Id as string, { stepNumber: 1, type: 'AutoEmail', delayMinutes: 60, body: 'Hello {{ contact.FirstName }}', subject: 'Hello' });
+    await activateSequence(o, s.Id as string);
+    return s.Id as string;
+  }
   const type = await create(o, 'SubscriptionType', { Name: `Seq news ${tag()}`, PublicLabel: 'News', DefaultState: 'Subscribed' }, { system: true });
   const email = await create(o, 'Email', { Name: `Nurture ${tag()}`, Kind: 'Plain', Class: 'Marketing', SubscriptionTypeId: type.Id, Subject: 'Welcome {{ contact.FirstName }}' }, { system: true });
   const v = await create(o, 'EmailVersion', {
@@ -415,14 +427,23 @@ async function sequence(): Promise<string> {
     Html: '<p>Hello {{ contact.FirstName }}</p><p><a href="{{ links.unsubscribe }}">Unsubscribe</a></p>', Text: 'Hello {{ contact.FirstName }}',
   }, { system: true });
   await update(o, 'Email', email.Id as string, { CurrentVersionId: v.Id, Status: 'Ready' }, { system: true });
-  const s = await createSequence(o, { name: `Seq ${tag()}`, kind: 'Marketing', subscriptionTypeId: type.Id as string });
-  await saveStep(o, s.Id as string, { stepNumber: 1, type: 'AutoEmail', delayMinutes: 60, emailId: email.Id as string });
-  await activateSequence(o, s.Id as string);
-  return s.Id as string;
+  return (await seedLegacyMarketingSequence(o, { name: `Seq ${tag()}`, subscriptionTypeId: type.Id as string,
+    steps: [{ stepNumber: 1, type: 'AutoEmail', delayMinutes: 60, emailId: email.Id as string }] })).sequenceId;
 }
 const enrolments = (seqId: string, contactId: string) => rows<Row>(o.db, sql`select "status", "exit_reason" from "enrollment" where "sequence_id" = ${seqId} and "contact_id" = ${contactId}`);
 
 describe('sequence_enroll / sequence_exit', () => {
+  it('refuses a legacy marketing sequence (#42): the run fails with the plain reason and nobody is enrolled', async () => {
+    const seq = await sequence('Marketing');
+    const c = await contact();
+    const a = await live(chain({ type: 'sequence_enroll', config: { sequenceId: seq } }, exitStep));
+    const { run, logs } = await runOnce(a, c.Id as string);
+    expect(run.status).toBe('Failed');
+    expect(logs[0]).toMatchObject({ outcome: 'Failed' });
+    expect(String(run.last_error)).toMatch(/retired/i);
+    expect(await enrolments(seq, c.Id as string)).toHaveLength(0);
+  });
+
   it('enrols the contact, skips a repeat, and exits them from the sequence', async () => {
     const seq = await sequence();
     const c = await contact();

@@ -17,7 +17,7 @@ export function safeText(text: string, secrets: (string | undefined)[]): string 
 /** The error for a refused Google call: 401 → TOKEN_REVOKED, 429 → RATE_LIMITED, 5xx → UNAVAILABLE (retryable), else UNAVAILABLE. */
 export function httpError(status: number, body: string, secrets: (string | undefined)[], what: string): OpsError {
   const text = safeText(body, secrets);
-  const details = { status, body: text };
+  const details = { status, untrustedPlatformText: text };
   if (status === 401) return new OpsError('TOKEN_REVOKED', `Google refused the stored sign-in while ${what}.`, 'Reconnect the Google Ads account.', details);
   if (status === 429) return new OpsError('RATE_LIMITED', `Google is rate limiting requests while ${what}.`, 'It will be retried automatically.', details);
   if (status >= 500) return new OpsError('UNAVAILABLE', `Google had a server error (HTTP ${status}) while ${what}.`, 'It will be retried automatically.', details);

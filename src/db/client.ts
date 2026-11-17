@@ -14,6 +14,21 @@ import { sql0140P4Objects } from './migrations/0140_p4_objects';
 import { sql0140P4Guards } from './migrations/0140_p4_guards';
 import { sql0150P5Objects } from './migrations/0150_p5_objects';
 import { sql0150P5Guards } from './migrations/0150_p5_guards';
+import { sql0160P6Objects } from './migrations/0160_p6_objects';
+import { sql0160P6Guards } from './migrations/0160_p6_guards';
+import { sql0160P6Guards2 } from './migrations/0160_p6_guards2';
+import { sql0160P61IndexRollups } from './migrations/0160_p6_1_index_rollups';
+import { sql0160P62IndexSendAddress } from './migrations/0160_p6_2_index_send_address';
+import { sql0160P63Jobs } from './migrations/0160_p6_3_jobs';
+import { sql0111CrmRelations } from './migrations/0111_crm_relations';
+import { sql0170Mu1JobDedupeDrop } from './migrations/0170_mu_1_job_dedupe_drop';
+import { sql0170Mu2Objects } from './migrations/0170_mu_2_objects';
+import { sql0180P81Objects } from './migrations/0180_p8_1_objects';
+import { sql0180P82ReplyHeaders } from './migrations/0180_p8_2_reply_headers';
+import { sql0180P83IndexSendContactQueued } from './migrations/0180_p8_3_index_send_contact_queued';
+import { sql0180P84IndexFormSubmissionPerson } from './migrations/0180_p8_4_index_form_submission_person';
+import { sql0180P85SendAutoanalyze } from './migrations/0180_p8_5_send_autoanalyze';
+import { sql0180P86IndexSendMailbox } from './migrations/0180_p8_6_index_send_mailbox';
 import { sql0110CrmSearch } from './migrations/0110_crm_search';
 import { sql0110Crm1DealCloseDate } from './migrations/0110_crm_1_deal_close_date';
 import { sql0005TaskVisibility } from './migrations/0005_task_visibility';
@@ -67,6 +82,30 @@ const MIGRATIONS: { id: string; sql: string }[] = [
   // Phase 5: ads, touchpoints, attribution, reports.
   { id: '0150_p5_objects', sql: sql0150P5Objects },
   { id: '0150_p5_guards', sql: sql0150P5Guards },
+  { id: '0160_p6_objects', sql: sql0160P6Objects },
+  { id: '0160_p6_guards', sql: sql0160P6Guards },
+  { id: '0160_p6_guards2', sql: sql0160P6Guards2 },
+  { id: '0160_p6_1_index_rollups', sql: sql0160P61IndexRollups },
+  { id: '0160_p6_2_index_send_address', sql: sql0160P62IndexSendAddress },
+  { id: '0160_p6_3_jobs', sql: sql0160P63Jobs },
+  // Company relationships and contact referrals (CRM details branch); appended after the last migration on main.
+  { id: '0111_crm_relations', sql: sql0111CrmRelations },
+  // Phase 7 (marketing usability): job dedupe keys scoped by kind, step 2 (drops the old global index).
+  { id: '0170_mu_1_job_dedupe_drop', sql: sql0170Mu1JobDedupeDrop },
+  // Phase 7 B0: journey exits and timing, mailbox cap, re-enrolment, exclude segments, member source, merge defaults.
+  { id: '0170_mu_2_objects', sql: sql0170Mu2Objects },
+  // Phase 8: allowed senders, DMARC path, sender per email, resend, journey reply matching.
+  { id: '0180_p8_1_objects', sql: sql0180P81Objects },
+  // Phase 8 P8.5: In-Reply-To and References on synced emails, for journey reply matching.
+  { id: '0180_p8_2_reply_headers', sql: sql0180P82ReplyHeaders },
+  // Phase 8 load-test fix: the frequency-cap read's queued arm by contact (load-test.md, full-scale run on Neon).
+  { id: '0180_p8_3_index_send_contact_queued', sql: sql0180P83IndexSendContactQueued },
+  // Phase 8 load-test fix: the erase find's FormSubmission arms by contact and by visitor.
+  { id: '0180_p8_4_index_form_submission_person', sql: sql0180P84IndexFormSubmissionPerson },
+  // Phase 8 load-test fix B2: analyze send sooner, so a large snapshot's queue reaches the statistics.
+  { id: '0180_p8_5_send_autoanalyze', sql: sql0180P85SendAutoanalyze },
+  // Phase 8 load-test fix M: the mailbox cap reads by mailbox.
+  { id: '0180_p8_6_index_send_mailbox', sql: sql0180P86IndexSendMailbox },
 ];
 
 export async function rows<T = Row>(db: Db, q: SQL): Promise<T[]> {

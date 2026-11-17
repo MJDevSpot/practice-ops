@@ -5,7 +5,7 @@ import { screenCtx } from '@/auth/session';
 import { OpsError, type Ctx } from '@/services';
 import type { FormField } from '@/marketing/p3-types';
 import {
-  addAssetActionFor, archiveFormFor, createFormFor, publishFormFor, saveFormFields, saveFormSettings, submissionsFor,
+  addAssetActionFor, archiveFormFor, createFormFor, publishFormFor, saveFormFields, saveFormSettings, startJourneyForFormFor, submissionsFor,
 } from './ops';
 
 type Result<T = unknown> = { ok: true; data: T } | { ok: false; error: { code: string; message: string; hint?: string; path?: string } };
@@ -43,4 +43,7 @@ export async function submissionsAction(id: string, page: number, includeSpam: b
 }
 export async function addAssetActionAction(formId: string, step: { type: string; config: Record<string, unknown> }) {
   return run((c) => addAssetActionFor(c, formId, step));
+}
+export async function startJourneyAction(id: string, input: { journeyId?: string }) {
+  return run((c) => startJourneyForFormFor(c, id, input));
 }

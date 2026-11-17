@@ -1,6 +1,6 @@
 'use client';
 
-import { ArrowRight, Mail, NotebookPen, Phone, SquareCheck, Users, X } from 'lucide-react';
+import { ArrowRight, X } from 'lucide-react';
 import Link from 'next/link';
 import { useEffect, useRef, useState, useTransition } from 'react';
 import { completeTaskAction } from '@/app/(app)/crm/record-actions';
@@ -9,12 +9,12 @@ import type { DealPanel as PanelData, PanelItem } from '@/crm/deals';
 import { fmtMoney, fmtQty } from '@/platform/money';
 import { useAct } from '../shell';
 import { Button, cx } from '../ui';
+import { ActivityEntry } from './activity-entry';
 import { LogActivityForm } from './client';
 
 type Row = Record<string, unknown>;
 export interface PanelStage { Id: string; Name: string }
 
-const ICON = { Call: Phone, Meeting: Users, Email: Mail, Note: NotebookPen, Task: SquareCheck } as const;
 const when = (iso: string) => iso.slice(0, 16).replace('T', ' ');
 const link = 'font-semibold text-ink underline decoration-rule decoration-2 underline-offset-4 hover:decoration-navy';
 
@@ -227,15 +227,8 @@ function ActivityRow({ item }: { item: PanelItem }) {
       </li>
     );
   }
-  const Icon = ICON[item.type as keyof typeof ICON] ?? NotebookPen;
   return (
-    <li className="flex items-start gap-3 py-2">
-      <Icon className="mt-1 size-4 shrink-0 text-ink-soft" aria-hidden />
-      <div className="min-w-0">
-        <div className="break-words font-semibold">{item.subject}</div>
-        <div className="num text-[13px] text-ink-soft">{[item.type, when(item.at), item.ownerName].filter(Boolean).join(' · ')}</div>
-        {item.snippet && <p className="mt-0.5 line-clamp-3 break-words text-[14px] text-ink-soft">{item.snippet}</p>}
-      </div>
-    </li>
+    <ActivityEntry dense type={item.type} subject={item.subject} meta={[item.type, when(item.at), item.ownerName].filter(Boolean).join(' · ')}
+      text={item.snippet} from={item.from} participants={item.participants} direction={item.direction} />
   );
 }

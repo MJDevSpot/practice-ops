@@ -12,5 +12,6 @@ export * as views from './views';
 export * as convert from './convert';
 export * as twenty from './import-twenty';
 export * as scope from './scope';
+export * as relations from './relations';
 export * as mailbox from '../integrations/mailbox';
 export { ensureCrmSetup } from './grants';

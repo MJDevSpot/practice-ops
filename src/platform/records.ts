@@ -108,19 +108,28 @@ const assignedProjects = (ctx: Ctx) =>
   sql`(select "project_id" from "project_team_member" where "user_id" = ${ctx.actor.userId} and not "is_deleted")`;
 
 /**
- * Row-level conditions for this caller: own rows only, or assigned projects only, as their grants say. For
- * `targetScope` objects, only rows whose target the caller can read and see. Built from registry names and bound values only.
+ * Row-level conditions for this caller: own rows only (or shared ones), or assigned projects only, as their grants say. For
+ * `targetScope` objects, only rows whose target the caller can read and see; for `scopeVia` objects, only rows whose
+ * referenced records the caller can read and see. Built from registry names and bound values only.
  */
 export function rowScope(ctx: Ctx, o: ObjectDef): SQL[] {
   const conds: SQL[] = [];
   const pf = o.projectField ? ident(col(o.projectField)) : null;
   if (o.ownerScope) {
-    const own = sql`${ident(col(o.ownerScope.field))} = ${ctx.actor.userId}`;
+    const mine = sql`${ident(col(o.ownerScope.field))} = ${ctx.actor.userId}`;
+    const own = o.ownerScope.sharedField ? sql`(${mine} or ${ident(col(o.ownerScope.sharedField))} = true)` : mine;
     const all = o.ownerScope.viewAll ? scopeOf(ctx, o.ownerScope.viewAll) : undefined;
     if (!all) conds.push(own);
     else if (all === 'Assigned' && pf) conds.push(sql`(${own} or ${pf} in ${assignedProjects(ctx)})`);
   } else if (pf && o.read && scopeOf(ctx, o.read) === 'Assigned') {
     conds.push(sql`${pf} in ${assignedProjects(ctx)}`);
+  }
+  for (const via of o.scopeVia ?? []) {
+    const t = OBJECTS[via.object];
+    if (!t || t.internal || !canRead(ctx, t)) { conds.push(sql`false`); continue; }
+    // A caller with no row limit on the target sees every row it points at; otherwise the target row must be in scope.
+    const inner = rowScope(ctx, t);
+    if (inner.length) conds.push(sql`${ident(col(via.field))} in (select "id" from ${ident(t.table)} where ${sql.join([...live(t), ...inner], sql` and `)})`);
   }
   if (o.targetScope) {
     const arms = COLLAB_TARGETS.flatMap((name) => {

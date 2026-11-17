@@ -52,7 +52,7 @@ export function LeadGenPanel({ forms, opsForms, campaigns, accounts, canEdit, sa
       <Card className="overflow-x-auto">
         {forms.length === 0 ? <EmptyState title="No lead-gen forms mapped">Map a LinkedIn lead form to a Example Co form to bring its leads in every 30 minutes.</EmptyState> : (
           <table className="w-full">
-            <thead><tr><th className="th">LinkedIn form</th><th className="th">Example Co form</th><th className="th">Campaign</th><th className="th">Status</th><th className="th">Last sync</th><th className="th" /></tr></thead>
+            <thead><tr><th className="th">LinkedIn form</th><th className="th">Example Co form</th><th className="th">Campaign</th><th className="th">Status</th><th className="th">Last sync</th><th className="th"><span className="sr-only">Actions</span></th></tr></thead>
             <tbody>
               {forms.map((r) => (
                 <tr key={text(r.Id)} className="row">
@@ -63,8 +63,8 @@ export function LeadGenPanel({ forms, opsForms, campaigns, accounts, canEdit, sa
                   <td className="td num">{when(r.LastSyncAt)}</td>
                   <td className="td text-right">
                     {canEdit && <div className="flex justify-end gap-2">
-                      <Button size="sm" onClick={() => edit(r)}>Edit</Button>
-                      <Button size="sm" disabled={pending} onClick={() => start(async () => { await act(sync(text(r.Id)), 'Sync finished'); router.refresh(); })}>Sync now</Button>
+                      <Button size="sm" aria-label={`Edit mapping for LinkedIn form ${text(r.ExternalFormId)}`} onClick={() => edit(r)}>Edit</Button>
+                      <Button size="sm" aria-label={`Sync LinkedIn form ${text(r.ExternalFormId)} now`} disabled={pending} onClick={() => start(async () => { await act(sync(text(r.Id)), 'Sync finished'); router.refresh(); })}>Sync now</Button>
                     </div>}
                   </td>
                 </tr>

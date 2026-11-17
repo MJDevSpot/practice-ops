@@ -24,7 +24,7 @@ export const TEXT_BLOCK_REASONS = [
 /** Gate defer reasons added for texts (appended to DEFER_REASONS). */
 export const TEXT_DEFER_REASONS = ['text_rate'] as const;
 export const TEXT_CONSENT_SOURCES = ['Form', 'Keyword', 'Manual', 'Carrier'] as const;
-export const NUMBER_SUPPRESSION_REASONS = ['Stop', 'CarrierInvalid', 'Landline', 'CarrierBlocked', 'Manual'] as const;
+export const NUMBER_SUPPRESSION_REASONS = ['Stop', 'CarrierInvalid', 'Landline', 'CarrierBlocked', 'Manual', 'Erased'] as const;
 export const REGISTRATION_STATUSES = ['Unregistered', 'Pending', 'Verified', 'Failed'] as const;
 
 export const DEFAULT_HELP_TEXT = 'Example Co: questions? hello@example.com. Msg & data rates may apply. Reply STOP to opt out.';

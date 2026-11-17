@@ -43,13 +43,15 @@ export function AttributionView({ initial, from: f0, to: t0, model: m0, settings
   const [attr, setAttr] = useState<Report | null>(null);
   const [funnel, setFunnel] = useState<Report | null>(null);
   const [velocity, setVelocity] = useState<Report | null>(null);
+  const [failed, setFailed] = useState<Tab | null>(null);
 
   const load = (t: Tab, b = by) => start(async () => {
     if (t === 'revenue') { const r = await act(actions.revenue(range.from, range.to, model)); if (r) setRevenue(r); }
-    if (t === 'attribution') { const r = await act(actions.attribution(range.from, range.to, b, model)); if (r) setAttr(r); }
+    setFailed(null);
+    if (t === 'attribution') { const r = await act(actions.attribution(range.from, range.to, b, model)); if (r) setAttr(r); else setFailed(t); }
     if (t === 'funnel') {
       const [a, v] = await Promise.all([act(actions.funnel(range.from, range.to, b)), act(actions.velocity(range.from, range.to))]);
-      if (a) setFunnel(a);
+      if (a) setFunnel(a); else setFailed(t);
       if (v) setVelocity(v);
     }
   });
@@ -86,14 +88,14 @@ export function AttributionView({ initial, from: f0, to: t0, model: m0, settings
         <div className="mb-3 flex items-center gap-2">
           <span className="text-[15px] text-ink-soft">Group by</span>
           {(['campaign', 'channel'] as const).map((b) => (
-            <Button key={b} size="sm" variant={by === b ? 'primary' : 'secondary'} disabled={pending} onClick={() => { setBy(b); load(tab, b); }}>{b === 'campaign' ? 'Campaign' : 'Channel'}</Button>
+            <Button key={b} size="sm" variant={by === b ? 'primary' : 'secondary'} aria-pressed={by === b} disabled={pending} onClick={() => { setBy(b); load(tab, b); }}>{b === 'campaign' ? 'Campaign' : 'Channel'}</Button>
           ))}
         </div>
       )}
-      {tab === 'attribution' && (attr ? <ResultTable columns={attr.columns} rows={attr.rows} truncated={attr.truncated} /> : <p className="text-[15px] text-ink-soft">Loading.</p>)}
+      {tab === 'attribution' && (attr ? <ResultTable columns={attr.columns} rows={attr.rows} truncated={attr.truncated} /> : <p role="status" className="text-[15px] text-ink-soft">{failed === 'attribution' ? 'This report could not be loaded. The reason is shown in the message above. Choose Run to try again.' : 'Loading.'}</p>)}
       {tab === 'funnel' && (
         <>
-          {funnel ? <ResultTable columns={funnel.columns} rows={funnel.rows} truncated={funnel.truncated} /> : <p className="text-[15px] text-ink-soft">Loading.</p>}
+          {funnel ? <ResultTable columns={funnel.columns} rows={funnel.rows} truncated={funnel.truncated} /> : <p role="status" className="text-[15px] text-ink-soft">{failed === 'funnel' ? 'This report could not be loaded. The reason is shown in the message above. Choose Run to try again.' : 'Loading.'}</p>}
           <h2 className="mb-2 mt-6 text-[15px] font-semibold text-ink">Velocity</h2>
           {velocity && <ResultTable columns={velocity.columns} rows={velocity.rows} truncated={velocity.truncated} />}
         </>

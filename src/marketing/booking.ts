@@ -11,6 +11,7 @@ import { register, schedule, systemCtx } from '../platform/jobs';
 import * as ledger from '../platform/ledger';
 import { OBJECTS } from '../platform/objects';
 import * as rec from '../platform/records';
+import { hit } from '../public/ratelimit';
 import { signToken, verifyToken } from '../public/tokens';
 import { identify } from './identity';
 import { sendOperational } from './preview';
@@ -21,6 +22,9 @@ const MIN_MS = 60_000;
 const DAY_MS = 86_400_000;
 /** A Held row blocks its slot this long while the calendar event is created; booking.release frees it afterwards. */
 const HOLD_MS = 10 * MIN_MS;
+/** Booking attempts per page per hour, and live bookings per email address per page per day. */
+const PAGE_LIMIT = 30;
+const PER_EMAIL_PER_DAY = 1;
 const MAX_RANGE_DAYS = 62;
 const ANSWERS_MAX = 4096;
 const ANSWER_MAX = 500;
@@ -331,11 +335,14 @@ async function cancelRow(ctx: Ctx, id: string): Promise<void> {
 }
 
 /** Under a per-page advisory lock: re-checks the slot, holds it, creates the calendar event, confirms, logs the Meeting
- *  activity, sends the Operational confirmation through the gate, identifies the visitor, emits the Booking event. */
+ *  activity, sends the Operational confirmation through the gate, identifies the visitor, emits the Booking event.
+ *  At most 30 attempts per page per hour (RATE_LIMITED) and one live booking per email per page per 24 hours (CONFLICT). */
 export async function book(db: Db, slug: string, input: { startAt: string; timeZone: string; name: string; email: string; answers?: Record<string, string>; visitorId?: string; botToken?: string; clientKey: string; ip: string; now?: Date }): Promise<{ bookingId: string; manageToken: string }> {
   const now = input.now ?? new Date();
   const sys = await systemCtx(db, now);
   const page = await livePage(db, sys, slug);
+  const byPage = await hit(db, `book:page:${String(page.Id)}`, PAGE_LIMIT, 3600, now);
+  if (!byPage.allowed) throw new OpsError('RATE_LIMITED', 'This booking page is busy right now.', 'Try again in an hour.');
   if (!isTimeZone(input.timeZone)) throw invalid('That time zone is not one this system knows.', 'Reload the page and try again.');
   const email = cap(input.email, 254).toLowerCase();
   if (!EMAIL_RE.test(email)) throw invalid('Please enter a valid email address.');
@@ -372,6 +379,12 @@ export async function book(db: Db, slug: string, input: { startAt: string; timeZ
     bookingId = await withTx(sys, async (tx) => {
       await rows(tx.db, sql`select "id" from ${sql.raw(`"${OBJECTS.BookingPage!.table}"`)} where "id" = ${page.Id} for update`);
       if (clashes(start, page, await bookedBlocks(tx.db, String(page.OwnerId), start - r.buffer, end + r.buffer, now))) throw slotTaken();
+      const [same] = await rows<{ n: number }>(tx.db, sql`select count(*)::int as "n" from "booking" b join "contact" c on c."id" = b."contact_id"
+        where b."booking_page_id" = ${page.Id} and b."status" in ('Held', 'Confirmed') and lower(c."email") = ${email}
+          and b."created_date" > ${iso(now.getTime() - DAY_MS)}::timestamptz`);
+      if ((same?.n ?? 0) >= PER_EMAIL_PER_DAY) {
+        throw new OpsError('CONFLICT', 'You already have a booking on this page.', 'Use the link in your confirmation email to change it, or try again tomorrow.');
+      }
       const [id] = await ledger.append(tx, 'Booking', [{
         BookingPageId: page.Id, OwnerId: page.OwnerId, Source: 'Page', Status: 'Held', StartAt: iso(start), EndAt: iso(end), TimeZone: input.timeZone,
         Answers: answers, HeldUntil: iso(now.getTime() + HOLD_MS), DedupeKey: dedupeKey,

@@ -26,8 +26,7 @@ export default async function PipelinePage({ searchParams }: { searchParams: Pro
   for (const [name, fd] of Object.entries(OBJECTS.Deal!.fields)) fields[name] = { label: fd.label ?? name.replace(/([a-z])([A-Z])/g, '$1 $2'), kind: fd.kind, values: fd.values ? [...fd.values] : undefined };
   return (
     <>
-      <div className="mb-3 flex justify-end"><NewDealButton ctx={ctx} pipelineId={board.pipeline.Id} /></div>
-      <PipelineBoard board={board} fields={fields} />
+      <PipelineBoard board={board} fields={fields} newDeal={<NewDealButton ctx={ctx} pipelineId={board.pipeline.Id} />} />
     </>
   );
 }

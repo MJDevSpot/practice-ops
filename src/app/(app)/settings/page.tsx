@@ -232,7 +232,8 @@ async function CrmTab({ mailboxResult }: { mailboxResult?: { outcome: string; co
     <div className="grid gap-10">
       {canConfigure && <PipelinesSection pipelines={pipelines as PipelineRow[]} stages={stages as StageRow[]} dealFields={dealFields} />}
       {canConfigure && <CatalogSection products={products as ProductRow[]} units={unitList.map((u) => String(u.Name))} canPrice={has(ctx, 'money.viewRevenue')} />}
-      {canMail && <MailboxSection configured={crm.mailbox.mailboxConfigured()} envVars={crm.mailbox.missingMailboxSettings()} connections={mailboxes as MailboxRow[]} result={mailboxResult} />}
+      {canMail && <MailboxSection configured={crm.mailbox.missingMailboxSettings().length === 0} envVars={crm.mailbox.missingMailboxSettings()} connections={mailboxes as MailboxRow[]} result={mailboxResult}
+        microsoft={{ configured: crm.mailbox.missingMicrosoftSettings().length === 0, envVars: crm.mailbox.missingMicrosoftSettings() }} />}
       {canImport && <ImportSection />}
       {canImport && <TwentyImportSection />}
       {canMkt && <MarketingSections ctx={ctx} />}
@@ -245,6 +246,7 @@ async function CrmTab({ mailboxResult }: { mailboxResult?: { outcome: string; co
           {canAutomation && <Link href="/settings/automation" className="font-semibold text-ink underline decoration-rule decoration-2 underline-offset-4">Automation rules</Link>}
           {canBooking && <Link href="/settings/booking" className="font-semibold text-ink underline decoration-rule decoration-2 underline-offset-4">Booking pages</Link>}
           {canMkt && <Link href="/settings/texts" className="font-semibold text-ink underline decoration-rule decoration-2 underline-offset-4">Texts</Link>}
+          {([['privacy.manage', '/settings/privacy', 'Privacy requests'], ['ops.configure', '/settings/retention', 'Retention'], ['marketing.view', '/settings/alerts', 'Alerts']] as const).filter(([p]) => has(ctx, p)).map(([, href, label]) => <Link key={href} href={href} className="font-semibold text-ink underline decoration-rule decoration-2 underline-offset-4">{label}</Link>)}
         </nav>
       )}
     </div>

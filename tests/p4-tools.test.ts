@@ -280,7 +280,11 @@ describe('text broadcasts and sequences keep their confirm rules', () => {
   it('save_sequence_step passes an AutoText step with its template', async () => {
     const t = body(await run('create_text_template', { name: `S ${tag()}`, body: 'Reminder: the workshop is Friday.' }));
     await run('mark_text_ready', { templateId: t.Id });
-    const seq = await runTool(mcp(), TOOLS.find((x) => x.name === 'create_sequence')!, { name: `Seq ${tag()}`, kind: 'Marketing' });
+    // #42: create_sequence refuses Marketing now; the step is saved on a sales sequence.
+    const refused = await runTool(mcp(), TOOLS.find((x) => x.name === 'create_sequence')!, { name: `Seq ${tag()}`, kind: 'Marketing' })
+      .then(() => 'OK', (e: { details?: { code?: string } }) => e.details?.code);
+    expect(refused).toBe('MARKETING_SEQUENCES_RETIRED');
+    const seq = await runTool(mcp(), TOOLS.find((x) => x.name === 'create_sequence')!, { name: `Seq ${tag()}`, kind: 'Sales' });
     const step = await runTool(mcp(), TOOLS.find((x) => x.name === 'save_sequence_step')!, { sequenceId: body(seq).Id, stepNumber: 1, type: 'AutoText', delayMinutes: 0, textTemplateId: t.Id });
     expect(body(step)).toMatchObject({ Type: 'AutoText' });
   });

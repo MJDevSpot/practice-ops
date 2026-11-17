@@ -11,7 +11,7 @@ interface Opt { id: string; name: string }
 interface Hit { id: string; name: string; email: string | null }
 
 /** Enrol by searching for contacts or from a list. A sales sequence sends from the signed-in user's own mailbox. Skipped contacts are listed with reasons. */
-export function EnrolPanel({ id, kind, status, canSend, lists, mailboxes }: { id: string; kind: string; status: string; canSend: boolean; lists: Opt[]; mailboxes: Opt[] }) {
+export function EnrolPanel({ id, status, canSend, lists, mailboxes }: { id: string; status: string; canSend: boolean; lists: Opt[]; mailboxes: Opt[] }) {
   const act = useAct();
   const router = useRouter();
   const [pending, start] = useTransition();
@@ -21,10 +21,9 @@ export function EnrolPanel({ id, kind, status, canSend, lists, mailboxes }: { id
   const [listId, setListId] = useState('');
   const [mailbox, setMailbox] = useState('');
   const [result, setResult] = useState<(EnrolResult & { names: Record<string, string> }) | null>(null);
-  const sales = kind === 'Sales';
   const blocked = status === 'Archived';
   const names = Object.fromEntries(picked.map((p) => [p.id, p.name]));
-  const mb = sales && mailbox ? { mailboxConnectionId: mailbox } : {};
+  const mb = mailbox ? { mailboxConnectionId: mailbox } : {};
 
   const search = (text: string) => {
     setQ(text);
@@ -43,19 +42,17 @@ export function EnrolPanel({ id, kind, status, canSend, lists, mailboxes }: { id
   return (
     <Card className="mb-6 p-4">
       <h2 className="mb-1 text-[18px] text-ink">Enrol contacts</h2>
-      {!canSend && <p className="mb-2 text-[14px] text-ink-soft">{sales ? 'Enrolling in a sales sequence needs sales sequence access.' : 'Enrolling needs marketing send access.'}</p>}
+      {!canSend && <p className="mb-2 text-[14px] text-ink-soft">Enrolling in a sales sequence needs sales sequence access.</p>}
       {status !== 'Active' && !blocked && <p className="mb-2 text-[14px] text-ink-soft">This sequence is {status.toLowerCase()}. People enrolled now start when it is active.</p>}
       <fieldset disabled={!canSend || blocked || pending} className="grid gap-4 md:grid-cols-2">
-        {sales && (
-          <div className="md:col-span-2">
-            <label className="label" htmlFor="en-mailbox">Send from your mailbox</label>
-            <select id="en-mailbox" className="field max-w-md" value={mailbox} onChange={(e) => setMailbox(e.target.value)}>
-              <option value="">My first connected mailbox</option>
-              {mailboxes.map((m) => <option key={m.id} value={m.id}>{m.name}</option>)}
-            </select>
-            {mailboxes.length === 0 && <p className="mt-1 text-[13px] text-signal">You have no connected mailbox. Connect one in Settings before enrolling.</p>}
-          </div>
-        )}
+        <div className="md:col-span-2">
+          <label className="label" htmlFor="en-mailbox">Send from your mailbox</label>
+          <select id="en-mailbox" className="field max-w-md" value={mailbox} onChange={(e) => setMailbox(e.target.value)}>
+            <option value="">My first connected mailbox</option>
+            {mailboxes.map((m) => <option key={m.id} value={m.id}>{m.name}</option>)}
+          </select>
+          {mailboxes.length === 0 && <p className="mt-1 text-[13px] text-signal">You have no connected mailbox. Connect one in Settings before enrolling.</p>}
+        </div>
         <div>
           <label className="label" htmlFor="en-search">Find contacts</label>
           <input id="en-search" className="field" placeholder="Type a name or email" value={q} onChange={(e) => search(e.target.value)} />
@@ -90,7 +87,7 @@ export function EnrolPanel({ id, kind, status, canSend, lists, mailboxes }: { id
           <p className="text-[15px] font-semibold text-ink"><span className="num">{result.enrolled}</span> enrolled, <span className="num">{result.skipped.length}</span> skipped.</p>
           {result.skipped.length > 0 && (
             <ul className="mt-2 space-y-1 text-[14px]">
-              {result.skipped.map((s) => <li key={s.contactId}><span className="font-semibold">{result.names[s.contactId] ?? s.contactId}</span>: {s.message}</li>)}
+              {result.skipped.map((s) => <li key={s.contactId}><span className="font-semibold">{result.names[s.contactId] ?? s.contactId}</span>: {(s as { detail?: string }).detail ?? s.message}</li>)}
             </ul>
           )}
         </div>

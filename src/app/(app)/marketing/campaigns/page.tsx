@@ -21,11 +21,11 @@ export default async function CampaignsPage({ searchParams }: { searchParams: Pr
   ]);
   return (
     <>
-      <PageHeader eyebrow="Marketing" title="Campaigns" lead="A campaign groups the broadcasts and sequences that work toward one goal." />
+      <PageHeader eyebrow="Marketing" title="Campaigns" lead="A campaign ties together the forms, emails, broadcasts and journeys that work toward one goal, and the people they reach." />
       {has(ctx, 'marketing.edit') && <NewCampaign />}
       <Card className="mb-6 overflow-x-auto">
         {campaigns.records.length === 0 ? (
-          <EmptyState title="No campaigns yet">Create one, then attach emails, broadcasts and sequences to it.</EmptyState>
+          <EmptyState title="No campaigns yet">Create one, then add its forms, emails, broadcasts and journeys.</EmptyState>
         ) : (
           <table className="w-full">
             <thead><tr><th className="th">Name</th><th className="th">Status</th><th className="th">Dates</th><th className="th text-right">Budget</th></tr></thead>

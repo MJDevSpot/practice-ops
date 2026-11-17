@@ -2,6 +2,7 @@ import { followLink } from '../../../../marketing/links';
 import { publicRoute } from '../../../../public/route';
 
 export const dynamic = 'force-dynamic';
+// One bucket per client for the whole route (not per code); 1,200 a minute leaves room for shared mail and link-scanner proxies.
 
 const cookieOf = (req: Request, name: string): string | undefined => {
   for (const part of (req.headers.get('cookie') ?? '').split(';')) {
@@ -20,4 +21,4 @@ export const GET = publicRoute(async (req, h) => {
     cookieVisitorId: cookieOf(req, 'fo_vid'), userAgent: (req.headers.get('user-agent') ?? '').slice(0, 300), ip: h.ip, now: h.now,
   });
   return new Response(null, { status: 302, headers: { location, 'cache-control': 'no-store' } });
-}, { limit: 120 });
+}, { limit: 1200, bucket: 'p/l/*:GET' });

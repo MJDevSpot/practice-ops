@@ -12,7 +12,39 @@ export const TWO_WAY: ReadonlySet<StepType> = new Set(['branch', 'wait_for_event
 export const CONTACT_ONLY: ReadonlySet<StepType> = new Set(['send_email', 'send_text', 'wait_for_event', 'list_add', 'list_remove', 'sequence_enroll', 'sequence_exit']);
 
 /** The step types offered for a subject type, in menu order. */
-export const stepTypesFor = (subjectType: string): StepType[] => STEP_TYPES.filter((t) => subjectType === 'Contact' || !CONTACT_ONLY.has(t));
+export const stepTypesFor = (subjectType: string, opts: { branches?: boolean } = {}): StepType[] => {
+  const all = STEP_TYPES.filter((t) => subjectType === 'Contact' || !CONTACT_ONLY.has(t));
+  // Simple view (branches: false): only the two steps a cadence is made of. The end step is always there already.
+  return opts.branches === false ? all.filter((t) => SIMPLE_TYPES.includes(t)) : all;
+};
+/** The steps offered while branches are hidden. */
+export const SIMPLE_TYPES: readonly StepType[] = ['wait', 'send_email'];
+
+/** Whether the graph has a step that splits the path (a branch or a wait for an event). */
+export const hasBranching = (g: AutomationGraph): boolean => Object.values(g.steps).some((s) => TWO_WAY.has(s.type));
+
+/**
+ * A straight line of `emails` send_email steps (1 to 10) with a wait of `gapDays` (1 to 365) days between them, then the end.
+ * `emailIds` fills the sends in order; the rest are left for the person to pick. Same graph format as any journey.
+ */
+export function simpleCadenceGraph(input: { emails: number; gapDays: number; emailIds?: (string | null | undefined)[] }): AutomationGraph {
+  const count = Math.min(10, Math.max(1, Math.floor(Number(input.emails) || 1)));
+  const minutes = Math.min(365, Math.max(1, Math.floor(Number(input.gapDays) || 1))) * 1440;
+  const steps: Record<string, Step> = {};
+  let first = '';
+  let prev: string | null = null;
+  const link = (id: string) => { if (prev) steps[prev] = { ...steps[prev]!, next: id }; else first = id; prev = id; };
+  for (let i = 1; i <= count; i += 1) {
+    if (i > 1) { const w = `wait_${i - 1}`; steps[w] = { id: w, type: 'wait', config: { minutes } }; link(w); }
+    const s = `send_email_${i}`;
+    const emailId = input.emailIds?.[i - 1];
+    steps[s] = { id: s, type: 'send_email', config: emailId ? { emailId } : {} };
+    link(s);
+  }
+  steps.end = { id: 'end', type: 'exit', config: {} };
+  link('end');
+  return { start: first, steps };
+}
 
 /** A starting config that validates once the person has picked what it needs; fields that need a pick start empty. */
 export function defaultConfig(type: StepType): Record<string, unknown> {
@@ -81,11 +113,21 @@ export function patchStep(g: AutomationGraph, id: string, patch: Partial<Pick<St
   return { start: g.start, steps: { ...g.steps, [id]: { ...g.steps[id]!, ...patch } } };
 }
 
+/** Whole days as "3 days", whole hours as "5 hours", otherwise minutes. */
+export function formatDuration(minutes: number): string {
+  const n = Math.round(minutes);
+  const unit = (v: number, w: string) => `${v} ${w}${v === 1 ? '' : 's'}`;
+  if (!Number.isFinite(n) || n <= 0) return `${Number.isFinite(n) ? n : '?'} minutes`;
+  if (n % 1440 === 0) return unit(n / 1440, 'day');
+  if (n % 60 === 0) return unit(n / 60, 'hour');
+  return unit(n, 'minute');
+}
+
 /** A plain sentence describing what a step does, for the card in the flow. */
 export function describeStep(s: Step, names: (kind: 'emails' | 'texts' | 'lists' | 'sequences' | 'segments', id: unknown) => string): string {
   const c = s.config ?? {};
   switch (s.type) {
-    case 'wait': return typeof c.untilField === 'string' ? `Until ${c.untilField}${Number(c.offsetMinutes) ? ` ${Number(c.offsetMinutes) > 0 ? '+' : ''}${c.offsetMinutes} min` : ''}` : `${String(c.minutes ?? '?')} minutes`;
+    case 'wait': return typeof c.untilField === 'string' ? `Until ${c.untilField}${Number(c.offsetMinutes) ? ` ${Number(c.offsetMinutes) > 0 ? '+' : ''}${c.offsetMinutes} min` : ''}` : c.minutes === undefined || c.minutes === '' ? '? minutes' : formatDuration(Number(c.minutes));
     case 'wait_for_event': return `${String((c.match as { type?: string } | undefined)?.type ?? 'event')}, up to ${String(c.timeoutMinutes ?? '?')} minutes`;
     case 'branch': return 'Does the rule match?';
     case 'send_email': return names('emails', c.emailId);

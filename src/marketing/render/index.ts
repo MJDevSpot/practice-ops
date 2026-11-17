@@ -93,31 +93,84 @@ const PROPS: Record<string, z.ZodType<Record<string, unknown>>> = {
 };
 const TYPES = Object.keys(PROPS) as [string, ...string[]];
 
-const blockSchema = z.object({
+/**
+ * Unknown keys are refused, never stripped: a misspelled `visibility` dropped on save would show hidden content to everyone.
+ * The message names the key and lists the allowed ones.
+ */
+const unknownKeys = (where: string, allowed: string) => ({
+  error: (iss: { code?: string; keys?: string[] }) => (iss.code === 'unrecognized_keys'
+    ? `${where} has an unknown key ${(iss.keys ?? []).map((k) => `"${k.slice(0, 40)}"`).join(', ')}; check the spelling (allowed: ${allowed})`
+    : undefined),
+});
+
+/* Phase 7 (#35): audience rules. Unknown keys are refused at every level; a rule names at least one segment, list or stage. */
+const ruleIds = z.array(z.string().min(1).max(64)).min(1).max(50);
+const audienceRule = z.strictObject({ segmentIds: ruleIds.optional(), listIds: ruleIds.optional(), lifecycleStages: z.array(z.string().min(1).max(60)).min(1).max(20).optional() },
+  unknownKeys('an audience rule', 'segmentIds, listIds, lifecycleStages'))
+  .refine((r) => !!(r.segmentIds || r.listIds || r.lifecycleStages), 'a rule needs at least one segment, list or lifecycle stage');
+const visibility = z.strictObject({ show: audienceRule.optional(), hide: audienceRule.optional() }, unknownKeys('visibility', 'show, hide'))
+  .refine((v) => !!(v.show || v.hide), 'visibility needs a show or a hide rule');
+const variantKey = z.string().min(1).max(40).regex(/^[\w-]+$/, 'a variant key is letters, digits, - and _');
+const variant = z.strictObject({ key: variantKey, when: audienceRule, props: z.record(z.string(), z.unknown()) }, unknownKeys('a variant', 'key, when, props'));
+const subjectVariant = z.strictObject({ key: variantKey, when: audienceRule, subject: z.string().min(1).max(998), previewText: z.string().max(500).optional() },
+  unknownKeys('a subject variant', 'key, when, subject, previewText'));
+const uniqueKeys = (xs: { key: string }[]) => new Set(xs.map((x) => x.key)).size === xs.length;
+/** Rules on these would be lost (sections expand at save) or would hide the unsubscribe link (footer). */
+const NO_RULES = new Set(['footer', 'section']);
+
+const BLOCK_KEYS = 'type, props, mobile, columns, showFor, hideFor, visibility, variants';
+
+const blockSchema = z.strictObject({
   type: z.enum(TYPES),
   props: z.record(z.string(), z.unknown()),
   mobile: z.record(z.string(), z.unknown()).optional(),
   columns: z.array(z.array(z.string())).optional(),
-  showFor: z.string().optional(),
-  hideFor: z.string().optional(),
-}).transform((b, ctx) => {
+  showFor: z.string().min(1).optional(),
+  hideFor: z.string().min(1).optional(),
+  visibility: visibility.optional(),
+  variants: z.array(variant).max(20).refine(uniqueKeys, 'variant keys must be unique within a block').optional(),
+}, unknownKeys('a block', BLOCK_KEYS)).transform((b, ctx) => {
+  const fail = (message: string) => { ctx.issues.push({ code: 'custom', message, input: b }); return z.NEVER; };
   const parsed = PROPS[b.type]!.safeParse(b.props);
   if (!parsed.success) {
     for (const issue of parsed.error.issues) ctx.issues.push({ code: 'custom', message: `${b.type}: ${issue.path.join('.') || 'props'}: ${issue.message}`, input: b });
     return z.NEVER;
   }
-  if (b.type === 'columns' && (!b.columns || b.columns.length < 2 || b.columns.length > 3)) {
-    ctx.issues.push({ code: 'custom', message: 'columns block needs 2 or 3 columns', input: b });
-    return z.NEVER;
+  if (b.type === 'columns' && (!b.columns || b.columns.length < 2 || b.columns.length > 3)) return fail('columns block needs 2 or 3 columns');
+  const hasRules = !!(b.visibility || b.variants?.length || b.showFor || b.hideFor);
+  if (hasRules && NO_RULES.has(b.type)) return fail(`a ${b.type} block cannot be shown or hidden by audience or have variants`);
+  if (b.variants?.length && b.type === 'columns') return fail('a columns block has no content of its own to vary; put variants on the blocks inside it');
+  // Legacy one-segment fields are read as visibility; an explicit visibility wins.
+  const { showFor, hideFor, ...rest } = b;
+  const legacy = { ...(showFor ? { show: { segmentIds: [showFor] } } : {}), ...(hideFor ? { hide: { segmentIds: [hideFor] } } : {}) };
+  const vis = b.visibility ?? (showFor || hideFor ? legacy : undefined);
+  let variants: Block['variants'];
+  if (b.variants?.length) {
+    variants = [];
+    for (const v of b.variants) {
+      // A variant's props lay over the block's own; the result must be a valid block of the same type.
+      const merged = PROPS[b.type]!.safeParse({ ...b.props, ...v.props });
+      if (!merged.success) {
+        for (const issue of merged.error.issues) ctx.issues.push({ code: 'custom', message: `${b.type} variant ${v.key}: ${issue.path.join('.') || 'props'}: ${issue.message}`, input: b });
+        return z.NEVER;
+      }
+      const props: Record<string, unknown> = {};
+      for (const k of Object.keys(v.props)) if (Object.hasOwn(merged.data, k)) props[k] = merged.data[k];
+      variants.push({ key: v.key, when: v.when, props });
+    }
   }
-  return { ...b, props: parsed.data } as Block;
+  const base: Record<string, unknown> = { ...rest };
+  delete base.visibility;
+  delete base.variants;
+  return { ...base, props: parsed.data, ...(vis ? { visibility: vis } : {}), ...(variants ? { variants } : {}) } as Block;
 });
 
-const docSchema = z.object({
+const docSchema = z.strictObject({
   version: z.literal(1),
   root: z.array(z.string()),
   blocks: z.record(z.string(), blockSchema),
-}).superRefine((d, ctx) => {
+  subjectVariants: z.array(subjectVariant).max(20).refine(uniqueKeys, 'subject variant keys must be unique').optional(),
+}, unknownKeys('the email document', 'version, root, blocks, subjectVariants')).superRefine((d, ctx) => {
   const bad = (message: string) => ctx.addIssue({ code: 'custom', message });
   for (const id of d.root) if (!d.blocks[id]) bad(`root block ${id} does not exist`);
   for (const [id, b] of Object.entries(d.blocks)) {
@@ -374,23 +427,50 @@ export async function renderDocument(doc: BlockDocument, brand: Row, opts?: { mo
   }
   const d = parsed.data;
   const { mjml, errors } = build(d, brand, opts);
-  let html = '';
-  try {
-    const mod = (await import('mjml')) as unknown as { default?: MjmlFn };
-    const fn = (mod.default ?? (mod as unknown as MjmlFn));
-    const res = await fn(mjml, { validationLevel: 'strict' });
-    html = res.html ?? '';
-    for (const e of res.errors ?? []) errors.push(`MJML: ${e.formattedMessage ?? e.message ?? 'invalid markup'}`);
-  } catch (e) {
-    const err = e as { message?: string; errors?: { formattedMessage?: string; message?: string }[] };
-    if (err.errors?.length) for (const x of err.errors) errors.push(`MJML: ${x.formattedMessage ?? x.message ?? 'invalid markup'}`);
-    else errors.push(`MJML: ${err.message ?? 'compile failed'}`);
-  }
+  const html = await compile(mjml, errors);
   const c: Ctx = { doc: d, t: theme(brand), mode: 'light', messageClass: opts?.messageClass ?? 'Marketing', brand, css: [], errors: [] };
   const lines: string[] = [];
   for (const id of d.root) textOf(c, id, lines);
   const text = lines.filter((l) => l.trim()).join('\n\n');
-  return { html, text, sizeBytes: Buffer.byteLength(html, 'utf8'), links: extractLinks(html), tokens: extractTokens(html), errors };
+  const links = extractLinks(html);
+  for (const u of await variantLinks(d, brand, opts, errors)) if (!links.includes(u)) links.push(u);
+  return { html, text, sizeBytes: Buffer.byteLength(html, 'utf8'), links, tokens: extractTokens(html), errors };
+}
+
+async function compile(mjml: string, errors: string[]): Promise<string> {
+  try {
+    const mod = (await import('mjml')) as unknown as { default?: MjmlFn };
+    const fn = (mod.default ?? (mod as unknown as MjmlFn));
+    const res = await fn(mjml, { validationLevel: 'strict' });
+    for (const e of res.errors ?? []) errors.push(`MJML: ${e.formattedMessage ?? e.message ?? 'invalid markup'}`);
+    return res.html ?? '';
+  } catch (e) {
+    const err = e as { message?: string; errors?: { formattedMessage?: string; message?: string }[] };
+    if (err.errors?.length) for (const x of err.errors) errors.push(`MJML: ${x.formattedMessage ?? x.message ?? 'invalid markup'}`);
+    else errors.push(`MJML: ${err.message ?? 'compile failed'}`);
+    return '';
+  }
+}
+
+/**
+ * Phase 7 (#35): the links only a variant shows. Each variant is rendered as an extra top-level block after the document,
+ * so the stored link list keeps the default links first (their indexes never move) and every variant link after them.
+ */
+async function variantLinks(d: BlockDocument, brand: Row, opts: { mode?: Mode; messageClass?: 'Marketing' | 'Operational' } | undefined, errors: string[]): Promise<string[]> {
+  const extra: string[] = [];
+  const blocks: Record<string, Block> = { ...d.blocks };
+  for (const [id, b] of Object.entries(d.blocks)) {
+    for (const v of b.variants ?? []) {
+      const vid = `${id}__variant__${v.key}`;
+      blocks[vid] = { type: b.type, props: { ...b.props, ...v.props } };
+      extra.push(vid);
+    }
+  }
+  if (!extra.length) return [];
+  const built = build({ version: 1, root: [...d.root, ...extra], blocks }, brand, opts);
+  for (const x of built.errors) if (!errors.includes(x)) errors.push(x);
+  const compiled = await compile(built.mjml, []);
+  return extractLinks(compiled);
 }
 
 /** Plain emails and sales steps: minimal HTML that looks typed, and the text. */

@@ -545,10 +545,13 @@ describe('scripts/import-twenty.mts', () => {
   const dirs: string[] = [];
   afterAll(() => { for (const d of dirs) rmSync(d, { recursive: true, force: true }); });
 
+  // Each call starts tsx, which compiles the importer and the platform: slow on a loaded machine (6.F: the first test timed
+  // out at 30 s and a CLI call passed 120 s while other test files ran). Generous limits; the assertions are unchanged.
+  const SCRIPT_TIMEOUT = 240_000;
   function runScript(args: string[], env: Record<string, string>, script = 'scripts/import-twenty.mts'): { status: number; out: string } {
     const base = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(DATABASE_URL|VERCEL_ENV|PGLITE_DIR|OPS_)/.test(k)));
     try {
-      const out = execFileSync(process.execPath, ['node_modules/tsx/dist/cli.mjs', script, ...args], { env: { ...base, ...env } as NodeJS.ProcessEnv, encoding: 'utf8', timeout: 120000, stdio: ['ignore', 'pipe', 'pipe'] as const });
+      const out = execFileSync(process.execPath, ['node_modules/tsx/dist/cli.mjs', script, ...args], { env: { ...base, ...env } as NodeJS.ProcessEnv, encoding: 'utf8', timeout: SCRIPT_TIMEOUT, stdio: ['ignore', 'pipe', 'pipe'] as const });
       return { status: 0, out };
     } catch (e) {
       const err = e as { status?: number; stdout?: string; stderr?: string };
@@ -566,7 +569,7 @@ describe('scripts/import-twenty.mts', () => {
     expect(r.status).not.toBe(0);
     expect(r.out).toMatch(/VERCEL_ENV/);
     expect(existsSync(pglite)).toBe(false); // no database was opened
-  });
+  }, SCRIPT_TIMEOUT);
 
   it('defaults to a dry run into Sales with the built-in map; --stage-map overrides; --apply writes', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'twenty-cli-'));
@@ -597,5 +600,5 @@ describe('scripts/import-twenty.mts', () => {
     const usage = runScript([], env);
     expect(usage.status).not.toBe(0);
     expect(usage.out).toMatch(/usage/);
-  }, 240000);
+  }, 8 * SCRIPT_TIMEOUT); // seven script runs
 });

@@ -5,7 +5,7 @@ import { screenCtx } from '@/auth/session';
 import { OpsError, type Ctx } from '@/services';
 import type { AutomationGraph, TriggerSpec } from '../../automation/types';
 import {
-  activateFor, archiveFor, createAutomationFor, explainFor, listRunsFor, pauseFor, prepareActivationFor, resumeFor, saveGraphFor, saveSettingsFor,
+  activateFor, archiveFor, createAutomationFor, createCadenceFor, enrolPeopleFor, explainFor, listRunsFor, pauseFor, prepareActivationFor, resumeFor, saveGraphFor, saveSettingsFor, searchPeopleFor, setCampaignFor,
   type SettingsPatch,
 } from './ops';
 
@@ -57,4 +57,16 @@ export async function listRunsAction(id: string) {
 }
 export async function explainAction(runId: string) {
   return run((c) => explainFor(c, runId));
+}
+export async function createCadenceAction(input: { name: string; emails: number; gapDays: number }) {
+  return run((c) => createCadenceFor(c, input));
+}
+export async function enrolPeopleAction(id: string, input: { subjectIds?: string[]; listId?: string; segmentId?: string }) {
+  return run((c) => enrolPeopleFor(c, id, input));
+}
+export async function searchPeopleAction(q: string) {
+  return run((c) => searchPeopleFor(c, q));
+}
+export async function setCampaignAction(id: string, campaignId: string | null) {
+  return run((c) => setCampaignFor(c, id, campaignId));
 }

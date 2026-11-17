@@ -111,8 +111,8 @@ export function UploadForm({ target }: { target: Target }) {
 }
 
 /** A small dialog form that calls one record action. Money fields are typed in dollars, quantities as 1.5. */
-export function ActionDialog<I>({ title, trigger, fields, target, action, fixed }: {
-  title: string; trigger: string; fields: FormField[]; target: Target; fixed?: Partial<I>;
+export function ActionDialog<I>({ title, trigger, fields, target, action, fixed, lead, done }: {
+  title: string; trigger: string; fields: FormField[]; target: Target; fixed?: Partial<I>; lead?: string; done?: string;
   action: (target: Target, input: I) => Promise<Result<unknown>>;
 }) {
   const [open, setOpen] = useState(false);
@@ -129,7 +129,7 @@ export function ActionDialog<I>({ title, trigger, fields, target, action, fixed 
       else if (f.type === 'quantity') { const q = parseQuantity(raw); if (q == null) return setError(`${f.label} should be a number like 6 or 1.5.`); v[f.name] = q; }
       else v[f.name] = raw;
     }
-    start(async () => { if (await act(action(target, { ...fixed, ...v } as I), `${title}: saved`)) setOpen(false); });
+    start(async () => { if (await act(action(target, { ...fixed, ...v } as I), done ?? `${title}: saved`)) setOpen(false); });
   }
   return (
     <Dialog.Root open={open} onOpenChange={(o) => { setOpen(o); setError(null); }}>
@@ -138,7 +138,7 @@ export function ActionDialog<I>({ title, trigger, fields, target, action, fixed 
         <Dialog.Overlay className="fixed inset-0 z-40 animate-fade bg-navy-deep/40 backdrop-blur-[2px]" />
         <Dialog.Content className="fixed left-1/2 top-[10vh] z-50 max-h-[82vh] w-[min(520px,calc(100vw-2rem))] -translate-x-1/2 animate-rise overflow-y-auto rounded-xl border border-rule bg-surface p-6 shadow-pop">
           <Dialog.Title className="font-display text-[22px] font-extrabold text-ink">{title}</Dialog.Title>
-          <Dialog.Description className="mt-1 text-[15px] text-ink-soft">Fields marked required must be filled in.</Dialog.Description>
+          <Dialog.Description className="mt-1 text-[15px] text-ink-soft">{lead ?? 'Fields marked required must be filled in.'}</Dialog.Description>
           <form action={submit} className="mt-5 grid grid-cols-2 gap-x-4 gap-y-3.5">
             {fields.map((f, i) => (
               <div key={f.name} className={f.half ? 'col-span-1' : 'col-span-2'}>
@@ -186,4 +186,16 @@ export function CreateQuoteButton({ target, copyLines }: { target: Target; copyL
   const [pending, start] = useTransition();
   const act = useAct();
   return <Button size="sm" disabled={pending} onClick={() => start(async () => { await act(createQuoteAction(target, copyLines), 'Quote created'); })}><Plus className="size-3.5" aria-hidden />New quote</Button>;
+}
+
+/** A small button on one row of a related list: remove from a list, end a relationship, leave a sequence. */
+export function RowAction({ target, action, arg, label, done, confirmText }: {
+  target: Target; action: (target: Target, arg: string) => Promise<Result<unknown>>; arg: string; label: string; done: string; confirmText?: string;
+}) {
+  const [pending, start] = useTransition();
+  const act = useAct();
+  return (
+    <Button size="sm" variant="ghost" disabled={pending} className="shrink-0"
+      onClick={() => { if (!confirmText || confirm(confirmText)) start(async () => { await act(action(target, arg), done); }); }}>{label}</Button>
+  );
 }

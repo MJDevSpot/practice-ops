@@ -74,7 +74,13 @@ export interface ObjectDef {
    * Rows are visible only to their user unless the caller holds `viewAll` (omitted: nobody sees others' rows).
    * Update and delete of another user's row also need `editAll` (omitted: nobody may).
    */
-  ownerScope?: { field: string; viewAll?: PermissionKey; editAll?: PermissionKey };
+  ownerScope?: { field: string; viewAll?: PermissionKey; editAll?: PermissionKey; sharedField?: string };
+  /**
+   * Rows hang off other records through Id fields (ledger facts about a deal or contact). A caller sees a row only when,
+   * for each entry, they can read `object` and the row `field` points at is inside their row scope of it. Omitted: no effect.
+   * `ownerScope.sharedField` (above): a row whose boolean field is true is visible to every reader, not only its owner.
+   */
+  scopeVia?: { field: string; object: string }[];
   /**
    * Rows hang off another record through `TargetType` + `TargetId` (comments, attachments). A caller sees a row only
    * when they can read the target object and the target row is inside their row scope.

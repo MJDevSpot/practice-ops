@@ -5,7 +5,7 @@ import { useSyncExternalStore } from 'react';
 export const PRIORITIES = ['Low', 'Normal', 'High', 'Urgent'] as const;
 export type Priority = (typeof PRIORITIES)[number];
 
-export interface LinkItem { Id: string; TargetType: string; TargetId: string | null; Title: string | null; Url: string | null; href: string | null; visible: boolean }
+export interface LinkItem { Id: string; TargetType: string; TargetId: string | null; Title: string | null; Url: string | null; href: string | null; visible: boolean; projectId?: string | null }
 export interface ChecklistEntry { text: string; done: boolean }
 export interface CardData {
   Id: string; Name: string; CardNumber: number | string; Description: string | null; ColumnId: string; AssigneeId: string | null; AssigneeName: string | null;
@@ -18,6 +18,7 @@ export interface BoardViewData {
   boards: { Id: string; Name: string; IsDefault: boolean }[];
   columns: ColumnData[];
   people: { Id: string; Name: string }[];
+  projects: { Id: string; Name: string }[];
   labelOptions: string[];
   can: { editCards: boolean; configure: boolean };
 }

@@ -6,9 +6,12 @@ import { has, marketing, OpsError, records } from '@/services';
 import { previewTextAction } from '../../texts/templates/actions';
 import { contactOptionsFor } from '../../texts/templates/ops';
 import { KindBadge } from '../kind-badge';
+import { formFromGoal, sequenceScreenMode } from '../ops';
 import { EnrolPanel } from './enrol-panel';
+import { ExitRules } from './exit-rules';
 import { EnrolmentsTable, type EnrolmentRow } from './enrolments-table';
 import { SequenceBar } from './sequence-bar';
+import { SettingsSection, type SettingsData } from './settings-section';
 import { StepsEditor, type StepRow } from './steps-editor';
 
 export const metadata = { title: 'Sequence' };
@@ -21,16 +24,18 @@ export default async function SequencePage({ params }: { params: Promise<{ id: s
   if (!has(ctx, 'marketing.view')) notFound();
   let seq;
   try { seq = await records.get(ctx, 'Sequence', id); } catch (e) { if (e instanceof OpsError && e.code === 'NOT_FOUND') notFound(); throw e; }
-  const sales = seq.Kind === 'Sales';
-  const canEdit = sales ? has(ctx, 'marketing.salesSequences') : has(ctx, 'marketing.edit');
-  const canSend = sales ? has(ctx, 'marketing.salesSequences') : has(ctx, 'marketing.send');
+  // P8.6: a Marketing sequence (retired) is read-only history, shown as Retired.
+  const mode = sequenceScreenMode(ctx, seq);
+  const sales = !mode.retired;
+  const { canEdit, canSend } = mode;
 
   const textOn = canEdit ? await marketing.textSettingsRow(ctx).catch(() => null) : null;
   const [steps, enrolments, report, emails, lists, mailboxes, tpls, contactChoices] = await Promise.all([
     records.query(ctx, 'SequenceStep', { fields: ['StepNumber', 'Type', 'DelayMinutes', 'EmailId', 'Subject', 'Body', 'TaskTitle', 'Variants', 'IsActive', 'TextTemplateId'], where: [{ field: 'SequenceId', value: id }], orderBy: [{ field: 'StepNumber' }], limit: 100 }),
     records.query(ctx, 'Enrollment', { fields: ['ContactId', 'Status', 'StepNumber', 'NextStepAt', 'ExitReason'], where: [{ field: 'SequenceId', value: id }], orderBy: [{ field: 'EnrolledAt', dir: 'desc' }], limit: 200 }),
     marketing.reports.sequenceReport(ctx, id),
-    sales ? Promise.resolve({ records: [] as Record<string, unknown>[] }) : records.query(ctx, 'Email', { fields: ['Name'], where: [{ field: 'Status', value: 'Ready' }, { field: 'Class', value: 'Marketing' }], orderBy: [{ field: 'Name' }], limit: 200 }),
+    // A retired marketing sequence lists its steps' email names (read-only).
+    sales ? Promise.resolve({ records: [] as Record<string, unknown>[] }) : records.query(ctx, 'Email', { fields: ['Name'], where: [{ field: 'Class', value: 'Marketing' }], orderBy: [{ field: 'Name' }], limit: 200 }),
     records.query(ctx, 'List', { fields: ['Name'], orderBy: [{ field: 'Name' }], limit: 200 }),
     sales ? records.query(ctx, 'MailboxConnection', { fields: ['EmailAddress', 'Status'], limit: 20 }) : Promise.resolve({ records: [] as Record<string, unknown>[] }),
     records.query(ctx, 'TextTemplate', { fields: ['Name', 'Status'], orderBy: [{ field: 'Name' }], limit: 200 }).then((r) => r.records, () => [] as Record<string, unknown>[]),
@@ -54,18 +59,41 @@ export default async function SequencePage({ params }: { params: Promise<{ id: s
     id: String(e.Id), contactId: String(e.ContactId), name: names.get(String(e.ContactId)) ?? String(e.ContactId), status: String(e.Status),
     stepNumber: Number(e.StepNumber ?? 0), nextStepAt: str(e.NextStepAt), exitReason: str(e.ExitReason),
   }));
-  const status = String(seq.Status);
+  const status = mode.statusLabel;
+  // Sales sequence settings (#33): only for sales sequences and people who use them; a failed load shows a message, not the page error.
+  let settings: SettingsData | null = null;
+  let settingsError: string | null = null;
+  let campaigns: { id: string; name: string }[] = [];
+  if (sales && status !== 'Archived' && has(ctx, 'marketing.salesSequences')) {
+    try {
+      settings = await marketing.sequences.sequenceSettingsView(ctx, id);
+      campaigns = (await records.query(ctx, 'Campaign', { fields: ['Name'], orderBy: [{ field: 'Name' }], limit: 200 }).then((r) => r.records, () => []))
+        .map((r) => ({ id: String(r.Id), name: String(r.Name) }));
+    } catch (e) {
+      if (!(e instanceof OpsError)) console.error('[marketing-sequence-settings]', e);
+      settingsError = e instanceof OpsError ? e.message : 'The sending settings could not be loaded. Reload the page to try again.';
+    }
+  }
   const opt = (r: Record<string, unknown>) => ({ id: String(r.Id), name: String(r.Name) });
 
   return (
     <>
       <PageHeader eyebrow={<Link href="/marketing/sequences" className="underline underline-offset-4">Sequences</Link>} title={String(seq.Name)}
         lead={<span className="inline-flex flex-wrap items-center gap-2"><KindBadge kind={String(seq.Kind)} /><StatusBadge status={status} /></span>} />
-      <SequenceBar id={id} kind={String(seq.Kind)} status={status} canEdit={canEdit} canSend={canSend} stepCount={stepRows.filter((s) => s.isActive).length} />
-      <StepsEditor id={id} kind={String(seq.Kind)} status={status} canEdit={canEdit} steps={stepRows} emails={emails.records.map(opt)}
+      {mode.note && <Card className="mb-6 p-4"><p role="note" className="text-[15px] text-ink">{mode.note}</p></Card>}
+      {!mode.retired && <SequenceBar id={id} status={status} canEdit={canEdit} canSend={canSend} stepCount={stepRows.filter((s) => s.isActive).length} />}
+      <StepsEditor id={id} status={status} canEdit={canEdit} steps={stepRows}
         textEnabled={textOn?.Enabled === true} textTemplates={tpls.filter((t) => t.Status === 'Ready').map(opt)} contacts={contactChoices} preview={previewTextAction}
         maxSegments={Number(textOn?.MaxSegments ?? 4)} />
-      <EnrolPanel id={id} kind={String(seq.Kind)} status={status} canSend={canSend} lists={lists.records.map(opt)} mailboxes={mailboxes.records.map((m) => ({ id: String(m.Id), name: `${String(m.EmailAddress)} (${String(m.Status)})` }))} />
+      {settings && <SettingsSection data={settings} canEdit={canEdit} campaigns={campaigns} />}
+      {settingsError && (
+        <section aria-labelledby="settings-h" className="mb-8">
+          <h2 id="settings-h" className="mb-3 text-[22px] text-ink">Sending settings</h2>
+          <Card className="p-5"><p role="alert" className="text-[15px] text-signal">{settingsError}</p></Card>
+        </section>
+      )}
+      {status !== 'Archived' && !mode.retired && <ExitRules id={id} canEdit={canEdit} endForCompany={seq.EndForCompanyOnReply === true} lists={lists.records.map(opt)} {...formFromGoal(seq.Goal)} />}
+      {!mode.retired && <EnrolPanel id={id} status={status} canSend={canSend} lists={lists.records.map(opt)} mailboxes={mailboxes.records.map((m) => ({ id: String(m.Id), name: `${String(m.EmailAddress)} (${String(m.Status)})` }))} />}
       <EnrolmentsTable rows={rows} stepNumbers={stepRows.filter((s) => s.isActive).map((s) => s.stepNumber)} canEdit={canEdit} canSend={canSend} />
       <h2 className="mb-3 mt-10 text-[22px] text-ink">Step report</h2>
       <Card className="overflow-x-auto">

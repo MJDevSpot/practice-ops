@@ -9,6 +9,7 @@ import { need } from '../platform/context';
 import { invalid, notFound } from '../platform/errors';
 import * as ledger from '../platform/ledger';
 import { get, loadRaw, obj, query } from '../platform/records';
+import { draftVersion } from './content';
 import { defaultSendingDomain } from './domains';
 import { evaluate } from './gate';
 import { mergeForRecipient } from './merge';
@@ -74,12 +75,26 @@ const inert = (s: string) => s.replace(LIVE_LINK, (_m, kind: string) => PREVIEW_
  * content links stay their plain destination URLs (the version is merged with an empty link list, so nothing is
  * rewritten to /p/mkt/c/), and the unsubscribe and preferences links become the fixed placeholders
  * #preview-unsubscribe and #preview-preferences. No token is signed into the output, so neither the wall clock nor
- * ctx.now can change it.
+ * ctx.now can change it. An email with audience rules (#35) is shown as this contact would receive it: their variants,
+ * their smart subject, and none of the blocks hidden from them.
  */
 export async function previewAs(ctx: Ctx, input: { emailId: string; contactId: string; mode: 'desktop' | 'mobile' | 'dark' | 'text' }): Promise<{ subject: string; html: string; text: string; unresolved: string[]; width?: number }> {
   need(ctx, 'marketing.view');
   const email = await get(ctx, 'Email', input.emailId);
-  const stored = await currentVersion(ctx, email);
+  return previewVersion(ctx, email, await currentVersion(ctx, email), input);
+}
+
+/**
+ * The same preview as previewAs, of the email's current draft instead of its saved version (the editor's live preview).
+ * Nothing is stored: no EmailVersion, no Send. The draft is rendered as saveVersion would render it.
+ */
+export async function previewDraftAs(ctx: Ctx, input: { emailId: string; contactId: string; mode: 'desktop' | 'mobile' | 'dark' | 'text' }): Promise<{ subject: string; html: string; text: string; unresolved: string[]; width?: number }> {
+  need(ctx, 'marketing.view');
+  const email = await get(ctx, 'Email', input.emailId);
+  return previewVersion(ctx, email, await draftVersion(ctx, input.emailId), input);
+}
+
+async function previewVersion(ctx: Ctx, email: Row, stored: Row, input: { contactId: string; mode: 'desktop' | 'mobile' | 'dark' | 'text' }) {
   const full = await loadRaw(ctx, obj('Contact'), input.contactId);
   if (!full) throw notFound('contact', input.contactId);
   const sender = await senderRow(ctx);
@@ -93,7 +108,7 @@ export async function previewAs(ctx: Ctx, input: { emailId: string; contactId: s
     Id: PREVIEW_SEND_ID, ToAddress: String(full.Email ?? 'preview@example.invalid'), Class: email.Class, Channel: 'Ses', Origin: 'Test',
     EmailId: email.Id, EmailVersionId: version.Id, SendingDomainId: domain?.Id ?? null,
   };
-  const merged = await mergeForRecipient(ctx, { version: { ...version, Links: [] }, send, contact: full, sender });
+  const merged = await mergeForRecipient(ctx, { version: { ...version, Links: [] }, send, contact: full, sender, ...(input.mode === 'dark' ? { mode: 'dark' as const } : {}) });
   const msg = { subject: inert(merged.subject), text: inert(merged.text), html: merged.html === undefined ? undefined : inert(merged.html) };
   const unresolved = await unresolvedFor(ctx, stored, full, sender);
   const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');

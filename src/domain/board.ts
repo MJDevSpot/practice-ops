@@ -146,7 +146,8 @@ async function wipWarnings(ctx: Ctx, column: Row): Promise<string[]> {
 export const LINK_TARGETS = ['Account', 'Contract', 'Project', 'ProjectTask', 'ExternalItem'] as const;
 export type LinkTarget = (typeof LINK_TARGETS)[number] | 'Url';
 
-export interface LinkSummary { Id: string; CardId: string; TargetType: string; TargetId: string | null; Title: string | null; Url: string | null; href: string | null; visible: boolean }
+/** `projectId` is set on a link to a project, or to a task or Basecamp item inside one, when the caller can see it. */
+export interface LinkSummary { Id: string; CardId: string; TargetType: string; TargetId: string | null; Title: string | null; Url: string | null; href: string | null; visible: boolean; projectId?: string | null }
 
 /** Link rows with titles the caller may read. A target the caller cannot see shows no title and no address. */
 async function summarizeLinks(ctx: Ctx, cardIds: string[]): Promise<LinkSummary[]> {
@@ -168,7 +169,8 @@ async function summarizeLinks(ctx: Ctx, cardIds: string[]): Promise<LinkSummary[
     if (!t) return { ...base, Title: null, Url: null, href: null, visible: false };
     const href = l.TargetType === 'Account' ? `/accounts/${t.Id}` : l.TargetType === 'Contract' ? `/contracts/${t.Id}`
       : l.TargetType === 'Project' ? `/projects/${t.Id}` : `/projects/${t.ProjectId}`;
-    return { ...base, Title: t.Name, Url: null, href, visible: true };
+    const projectId = l.TargetType === 'Project' ? t.Id : l.TargetType === 'ProjectTask' || l.TargetType === 'ExternalItem' ? (t.ProjectId ?? null) : null;
+    return { ...base, Title: t.Name, Url: null, href, visible: true, projectId };
   });
 }
 
@@ -209,10 +211,15 @@ export async function boardView(ctx: Ctx, board?: string) {
     return { ...c, cards: mine, count: mine.length, overLimit: !!c.WipLimit && mine.length > c.WipLimit };
   });
   const used = cards.flatMap((c) => (Array.isArray(c.Labels) ? (c.Labels as string[]) : []));
+  // Projects that at least one card on this board points at, for the project filter.
+  const projectIds = [...new Set(links.map((l) => l.projectId).filter((p): p is string => typeof p === 'string' && p !== ''))];
+  const projects = projectIds.length && canRead(ctx, OBJECTS.Project!)
+    ? (await query(ctx, 'Project', { fields: ['Name'], where: [{ field: 'Id', op: 'in', value: projectIds }], orderBy: [{ field: 'Name' }], limit: 500 })).records.map((p) => ({ Id: p.Id as string, Name: String(p.Name) }))
+    : [];
   return {
     board: { Id: b.Id, Name: b.Name, Description: b.Description ?? null, Rules: b.Rules ?? {} },
     boards: boards.records.map((r) => ({ Id: r.Id, Name: r.Name, IsDefault: r.IsDefault })),
-    columns: view, people, labelOptions: [...new Set([...labels.map((l) => l.name), ...used])],
+    columns: view, people, projects, labelOptions: [...new Set([...labels.map((l) => l.name), ...used])],
     can: { editCards: has(ctx, 'board.editCards'), configure: has(ctx, 'board.configure') },
   };
 }

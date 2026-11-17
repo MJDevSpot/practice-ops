@@ -16,7 +16,7 @@ interface Pending { deal: Pick<BoardDeal, 'Id' | 'Name'>; stageId: string; stage
 
 const CONTACT_FIELDS = ['PrimaryContactId', 'AccountId or PrimaryContactId'];
 
-export function PipelineBoard({ board, fields }: { board: BoardData; fields: Record<string, FieldMeta> }) {
+export function PipelineBoard({ board, fields, newDeal }: { board: BoardData; fields: Record<string, FieldMeta>; newDeal?: React.ReactNode }) {
   const router = useRouter();
   const toast = useToast();
   const [busy, start] = useTransition();
@@ -114,14 +114,17 @@ export function PipelineBoard({ board, fields }: { board: BoardData; fields: Rec
   return (
     <>
       <PageHeader title="Pipeline" lead="Open a deal to see its details. Drag it to another stage; stages that need more information ask for it first."
-        actions={board.pipelines.length > 1 ? (
-          <div>
-            <label className="label sr-only" htmlFor="pipeline-picker">Pipeline</label>
-            <select id="pipeline-picker" className="field" value={board.pipeline?.Id} onChange={(e) => router.push(`/crm/pipeline?pipeline=${encodeURIComponent(e.target.value)}`)}>
-              {board.pipelines.map((p) => <option key={p.Id} value={p.Id}>{p.Name}</option>)}
-            </select>
-          </div>
-        ) : undefined} />
+        actions={<>
+          {board.pipelines.length > 1 && (
+            <div>
+              <label className="label sr-only" htmlFor="pipeline-picker">Pipeline</label>
+              <select id="pipeline-picker" className="field" value={board.pipeline?.Id} onChange={(e) => router.push(`/crm/pipeline?pipeline=${encodeURIComponent(e.target.value)}`)}>
+                {board.pipelines.map((p) => <option key={p.Id} value={p.Id}>{p.Name}</option>)}
+              </select>
+            </div>
+          )}
+          {newDeal}
+        </>} />
 
       {pending && (
         <div ref={promptRef} className="fixed inset-x-3 bottom-3 z-[60] max-h-[85dvh] overflow-y-auto sm:inset-x-auto sm:bottom-auto sm:left-1/2 sm:top-24 sm:w-[34rem] sm:-translate-x-1/2" role="dialog" aria-label="More information needed"><Card className="p-5 shadow-pop">
@@ -139,7 +142,7 @@ export function PipelineBoard({ board, fields }: { board: BoardData; fields: Rec
         </Card></div>
       )}
 
-      <div className={cx('-mx-4 flex gap-3 overflow-x-auto px-4 pb-4 md:mx-0 md:px-0', selected && 'sm:pr-[496px]')} aria-label={`${board.pipeline?.Name} board`}>
+      <div className={cx('-mx-4 flex gap-3 overflow-x-auto px-4 pb-4 md:mx-0 md:px-0', selected && 'sm:pr-[496px]')} role="region" aria-label={`${board.pipeline?.Name} board`}>
         {board.columns.map((col) => (
           <section key={col.stage.Id} aria-label={col.stage.Name}
             onDragOver={board.canMove ? (e) => { e.preventDefault(); setOver(col.stage.Id); } : undefined}

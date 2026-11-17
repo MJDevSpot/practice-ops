@@ -10,7 +10,7 @@ const bad = (message: string, hint?: string) => new OpsError('VALIDATION', messa
 export function sesStatus(env: Record<string, string | undefined> = process.env): { configured: boolean; missing: string[] } {
   const missing: string[] = [];
   if (env.MKT_EMAIL_PROVIDER !== 'ses') missing.push('MKT_EMAIL_PROVIDER=ses');
-  for (const k of ['AWS_ACCESS_KEY_ID', 'AWS_SECRET_ACCESS_KEY']) if (!(env[k] ?? '').trim()) missing.push(k);
+  for (const k of ['AWS_SES_ACCESS_KEY_ID', 'AWS_SES_SECRET_ACCESS_KEY']) if (!(env[k] ?? '').trim()) missing.push(k);
   return { configured: missing.length === 0, missing };
 }
 

@@ -4,7 +4,12 @@ import { screenCtx } from '@/auth/session';
 import { Card, PageHeader, Stat, StatusBadge } from '@/components/ui';
 import { has, marketing, OpsError, records } from '@/services';
 import { PAGE_SIZE, recipientPageFor } from '../ops';
-import { BroadcastControls, type AbForm } from './broadcast-controls';
+import { abChoicesFor } from './ab-ops';
+import type { AbForm } from './ab-test';
+import { BroadcastControls } from './broadcast-controls';
+import { Exclusions } from './exclusions';
+import { Resend } from './resend';
+import { resendChoicesFor, resendStatusFor } from './resend-ops';
 
 export const metadata = { title: 'Broadcast' };
 
@@ -30,9 +35,24 @@ export default async function BroadcastPage({ params, searchParams }: { params: 
     marketing.reports.broadcastReport(ctx, id), recipientPageFor(ctx, id, page, status),
     nameOf(ctx, b.Medium === 'Text' ? 'TextTemplate' : 'Email', b.Medium === 'Text' ? b.TextTemplateId : b.EmailId), nameOf(ctx, 'Segment', b.SegmentId), nameOf(ctx, 'List', b.ListId),
   ]);
-  const excluded = await Promise.all((Array.isArray(b.ExcludeListIds) ? (b.ExcludeListIds as string[]) : []).map((l) => nameOf(ctx, 'List', l)));
-  const ab = b.AbTest as { variants?: { key: string; subject?: string; fromName?: string }[]; samplePercent?: number; waitMinutes?: number } | null;
-  const abForm: AbForm | null = ab?.variants?.length ? { variants: ab.variants.map((v) => ({ key: v.key, subject: v.subject ?? '' })), samplePercent: ab.samplePercent ?? 10, waitMinutes: ab.waitMinutes ?? 240 } : null;
+  const excludeListIds = Array.isArray(b.ExcludeListIds) ? (b.ExcludeListIds as string[]) : [];
+  const excludeSegmentIds = Array.isArray(b.ExcludeSegmentIds) ? (b.ExcludeSegmentIds as string[]) : [];
+  const excluded = await Promise.all(excludeListIds.map((l) => nameOf(ctx, 'List', l)));
+  const excludedSegs = await Promise.all(excludeSegmentIds.map(async (s) => ({ id: s, name: await nameOf(ctx, 'Segment', s) })));
+  const missingSegments = excludedSegs.filter((s) => s.name === null).map((s) => s.id);
+  const draft = b.Status === 'Draft';
+  const opts = (rs: Record<string, unknown>[]) => rs.map((r) => ({ id: String(r.Id), name: String(r.Name) }));
+  const [listOpts, segOpts] = draft ? await Promise.all([
+    records.query(ctx, 'List', { fields: ['Name'], orderBy: [{ field: 'Name' }], limit: 200 }).then((r) => opts(r.records)),
+    records.query(ctx, 'Segment', { fields: ['Name'], orderBy: [{ field: 'Name' }], limit: 200 }).then((r) => opts(r.records)),
+  ]) : [[], []];
+  const ab = b.AbTest as { variants?: { key: string; subject?: string; fromName?: string; emailVersionId?: string }[]; samplePercent?: number; waitMinutes?: number } | null;
+  const abForm: AbForm | null = ab?.variants?.length ? { variants: ab.variants.map((v) => ({ key: v.key, subject: v.subject ?? '', fromName: v.fromName ?? '', emailVersionId: v.emailVersionId ?? '' })), samplePercent: ab.samplePercent ?? 10, waitMinutes: ab.waitMinutes ?? 240 } : null;
+  const abChoices = b.Status === 'Draft' && b.Medium !== 'Text' ? await abChoicesFor(ctx, id) : [];
+  // P8.3: a Sent email broadcast (not itself a resend) offers one resend to people who did not open or click.
+  const resendable = b.Status === 'Sent' && b.Medium !== 'Text' && !b.ResendOfId;
+  const [resend, resendChoices] = resendable ? await Promise.all([resendStatusFor(ctx, id), resendChoicesFor(ctx, String(b.EmailId ?? ''))]) : [null, []];
+  const resendOfName = b.ResendOfId ? await nameOf(ctx, 'Broadcast', b.ResendOfId) : null;
   const href = (p: number) => `/marketing/broadcasts/${id}?page=${p}${status ? `&status=${status}` : ''}`;
 
   return (
@@ -43,18 +63,36 @@ export default async function BroadcastPage({ params, searchParams }: { params: 
       <Card className="mb-6 p-4">
         <dl className="grid gap-x-6 gap-y-2 text-[15px] md:grid-cols-2">
           <div><dt className="label">{b.Medium === 'Text' ? 'Text template' : 'Email'}</dt><dd>{emailName ?? '—'}</dd></div>
-          <div><dt className="label">Audience</dt><dd>{segmentName ? `Segment: ${segmentName}` : listName ? `List: ${listName}` : '—'}</dd></div>
-          <div><dt className="label">Leaving out</dt><dd>{excluded.filter(Boolean).join(', ') || 'No lists'}</dd></div>
+          <div><dt className="label">Audience</dt><dd>{b.ResendOfId
+            ? <>People who {b.ResendRule === 'NotClicked' ? 'did not click' : 'did not open'}{' '}
+              <Link className="underline underline-offset-4" href={`/marketing/broadcasts/${String(b.ResendOfId)}`}>{resendOfName ?? 'the original broadcast'}</Link></>
+            : segmentName ? `Segment: ${segmentName}` : listName ? `List: ${listName}` : '—'}</dd></div>
+          <div><dt className="label">Leaving out lists</dt><dd>{excluded.filter(Boolean).join(', ') || 'No lists'}</dd></div>
+          <div>
+            <dt className="label">Leaving out segments</dt>
+            <dd>{excludedSegs.length ? excludedSegs.map((s) => s.name ?? 'a deleted segment').join(', ') : 'No segments'}
+              {missingSegments.length > 0 && <span className="block text-[14px] font-semibold text-signal">A deleted segment blocks scheduling until it is taken out.</span>}</dd>
+          </div>
           <div><dt className="label">Scheduled</dt><dd className="num">{when(b.ScheduledAt)}</dd></div>
           {b.PausedReason ? <div className="md:col-span-2"><dt className="label">Pause note</dt><dd>{String(b.PausedReason)}</dd></div> : null}
         </dl>
       </Card>
 
+      {draft && (
+        <Exclusions id={id} lists={listOpts.filter((o) => o.id !== b.ListId)} segments={segOpts.filter((o) => o.id !== b.SegmentId)}
+          initial={{ listIds: excludeListIds, segmentIds: excludeSegmentIds }} missingSegments={missingSegments} canEdit={has(ctx, 'marketing.edit')} />
+      )}
+
       <BroadcastControls
-        id={id} status={String(b.Status)} text={b.Medium === 'Text'} capExempt={!!b.CapExempt}
+        id={id} status={String(b.Status)} text={b.Medium === 'Text'} capExempt={!!b.CapExempt} abChoices={abChoices}
         setup={{ scheduledAt: (b.ScheduledAt as string | null) ?? null, recipientTimeZone: !!b.RecipientTimeZone, throttlePerHour: (b.ThrottlePerHour as number | null) ?? 0, includeUnengaged: !!b.IncludeUnengaged, ab: abForm }}
         can={{ edit: has(ctx, 'marketing.edit'), send: has(ctx, 'marketing.send'), exempt: has(ctx, 'marketing.exemptCap') }}
       />
+
+      {resendable && resend && (
+        <Resend id={id} choices={resendChoices} existing={resend.resend} readyAt={resend.readyAt}
+          waiting={resend.readyAt !== null && new Date(resend.readyAt).getTime() > ctx.now.getTime()} canEdit={has(ctx, 'marketing.edit')} />
+      )}
 
       <h2 className="mb-3 mt-10 text-[22px] text-ink">Report</h2>
       <Card className="mb-4 grid grid-cols-2 divide-x divide-y divide-rule-soft md:grid-cols-3 lg:grid-cols-5">

@@ -9,7 +9,8 @@ import * as ledger from '../platform/ledger';
 import { OBJECTS } from '../platform/objects';
 import { canSee, create, get, update } from '../platform/records';
 import { CONTACT_ONLY_STEPS, inList, refreshCounters, stepNeeds } from './engine';
-import { STEP_TYPES, TRIGGER_KINDS, type AutomationGraph, type Step, type StepType, type TriggerSpec } from './types';
+import type { SequenceExitRules } from '../marketing/sequences';
+import { STEP_TYPES, TRIGGER_KINDS, type AutomationGraph, type JourneyExits, type JourneyWindow, type PauseRange, type Step, type StepType, type TriggerSpec } from './types';
 
 const SYS = { system: true } as const;
 const MAX_STEPS = 100;
@@ -199,7 +200,9 @@ export async function createAutomation(ctx: Ctx, input: { name: string; kind: 'R
   await checkTextTemplates(ctx, graph);
   return withTx(ctx, async (tx) => {
     const a = await create(tx, 'Automation', { Name: name, Kind: input.kind, SubjectType: input.subjectType, Status: 'Draft', Triggers: triggers,
-      EntryPolicy: 'Once', CurrentVersion: 1, OwnerId: tx.actor.userId }, SYS);
+      EntryPolicy: 'Once', CurrentVersion: 1, OwnerId: tx.actor.userId,
+      // P8.5 (Q3): a new journey counts only replies to its own messages; journeys from before Phase 8 stay blank (AnyInbound).
+      ...(input.kind === 'Journey' ? { ReplyMatch: 'Thread' } : {}) }, SYS);
     await create(tx, 'AutomationVersion', { Name: `${name} v1`, AutomationId: a.Id, VersionNumber: 1, Graph: graph }, SYS);
     return a;
   });
@@ -224,8 +227,71 @@ export async function saveGraph(ctx: Ctx, id: string, graph: AutomationGraph, no
   });
 }
 
-/** Changes triggers, entry policy, suppression and goal (automation.edit). */
-export async function updateAutomationSettings(ctx: Ctx, id: string, patch: { triggers?: TriggerSpec[]; entryPolicy?: string; reEntryTriggerIds?: string[]; suppressionListId?: string | null; suppressionSegmentId?: string | null; goal?: unknown }): Promise<Row> {
+const DATE_RE = /^\d{4}-\d\d-\d\d$/;
+const EXIT_KEYS = ['reply', 'meeting', 'dealCreated', 'companyWide'] as const;
+const MAX_SUPPRESSIONS = 20;
+const MAX_PAUSES = 50;
+
+/** A clean JourneyExits; each switch must be true or false (missing is false). */
+function checkExits(v: unknown): JourneyExits {
+  if (!isPlain(v)) throw invalid('Exits is { reply, meeting, dealCreated, companyWide }, each true or false.');
+  const unknown = Object.keys(v).filter((k) => !(EXIT_KEYS as readonly string[]).includes(k));
+  if (unknown.length) throw invalid(`Exits has unknown settings: ${unknown.join(', ')}.`, 'Use reply, meeting, dealCreated and companyWide.');
+  for (const k of EXIT_KEYS) if (v[k] !== undefined && typeof v[k] !== 'boolean') throw invalid(`The ${k} exit must be true or false.`);
+  return { reply: v.reply === true, meeting: v.meeting === true, dealCreated: v.dealCreated === true, companyWide: v.companyWide === true };
+}
+
+/** A clean send window: ISO weekdays 1 (Monday) to 7 (Sunday), minutes after midnight in the contact's time zone. */
+function checkWindow(v: unknown): JourneyWindow {
+  if (!isPlain(v) || !Array.isArray(v.days)) throw invalid('The send window is { days, startMinute, endMinute }.', 'Days are 1 (Monday) to 7 (Sunday); minutes are after midnight.');
+  const days = [...new Set(v.days)];
+  if (!days.length || days.some((d) => !Number.isInteger(d) || (d as number) < 1 || (d as number) > 7)) {
+    throw invalid('Send window days are whole numbers from 1 (Monday) to 7 (Sunday), at least one.');
+  }
+  for (const k of ['startMinute', 'endMinute'] as const) {
+    const m = v[k];
+    if (!Number.isInteger(m) || (m as number) < 0 || (m as number) > 1440) throw invalid(`The send window ${k === 'startMinute' ? 'start' : 'end'} is minutes after midnight, 0 to 1440.`);
+  }
+  return { days: (days as number[]).sort((a, b) => a - b), startMinute: v.startMinute as number, endMinute: v.endMinute as number };
+}
+
+/** Clean pause ranges: real dates (YYYY-MM-DD), from on or before to, at most 50. */
+function checkPauses(v: unknown): PauseRange[] {
+  if (!Array.isArray(v) || v.length > MAX_PAUSES) throw invalid(`Pause dates are a list of { from, to } dates, at most ${MAX_PAUSES}.`);
+  const real = (d: unknown) => typeof d === 'string' && DATE_RE.test(d) && new Date(`${d}T00:00:00Z`).toISOString().slice(0, 10) === d;
+  return v.map((p) => {
+    if (!isPlain(p) || !real(p.from) || !real(p.to)) throw invalid('Each pause is { from, to } with dates written YYYY-MM-DD.');
+    if ((p.from as string) > (p.to as string)) throw invalid(`The pause from ${String(p.from)} ends before it starts.`, 'Put the earlier date in from.');
+    return { from: p.from as string, to: p.to as string };
+  });
+}
+
+/** Ids of lists or segments the caller can see (NOT_FOUND otherwise), at most 20. */
+async function visibleIds(ctx: Ctx, object: 'List' | 'Segment', v: unknown): Promise<string[]> {
+  if (!Array.isArray(v) || v.length > MAX_SUPPRESSIONS || v.some((x) => typeof x !== 'string' || !x)) {
+    throw invalid(`Suppression ${object === 'List' ? 'lists' : 'segments'} are a list of ids, at most ${MAX_SUPPRESSIONS}.`);
+  }
+  const out: string[] = [];
+  for (const x of new Set(v as string[])) out.push((await get(ctx, object, x)).Id as string);
+  return out;
+}
+
+/** Journey settings a patch may change (Phase 7 adds exits, timing, leaving and wider suppression; omitted keys stay). */
+export interface AutomationSettingsPatch {
+  triggers?: TriggerSpec[]; entryPolicy?: string; reEntryTriggerIds?: string[]; suppressionListId?: string | null; suppressionSegmentId?: string | null; goal?: unknown;
+  exits?: JourneyExits | null; exitRules?: SequenceExitRules | null; window?: JourneyWindow | null; pauseDates?: PauseRange[] | null;
+  leaveWhenNoLongerMatching?: boolean; suppressionListIds?: string[] | null; suppressionSegmentIds?: string[] | null;
+  /** P8.5: Thread counts only replies to this journey's messages; AnyInbound any email or text from the person. */
+  replyMatch?: 'Thread' | 'AnyInbound';
+}
+
+/**
+ * Changes triggers, entry policy, suppression (one list and segment, plus more through suppressionListIds and
+ * suppressionSegmentIds), goal, and the journey exits (reply channel from exitRules.onReply, the Phase 6 shape), send
+ * window, pause dates, leave-when-no-longer-matching and which replies count (replyMatch, P8.5) (automation.edit). null clears a setting; missing means today's
+ * behaviour. Activates nothing.
+ */
+export async function updateAutomationSettings(ctx: Ctx, id: string, patch: AutomationSettingsPatch): Promise<Row> {
   need(ctx, 'automation.edit', 'edit automations');
   return withTx(ctx, async (tx) => {
     const a = await get(tx, 'Automation', id);
@@ -250,6 +316,24 @@ export async function updateAutomationSettings(ctx: Ctx, id: string, patch: { tr
       out.Goal = patch.goal === null ? null : validateRules(patch.goal);
       if (out.Goal) compileSegment(tx, out.Goal as SegmentRule); // refuses fields the editor cannot see
     }
+    if (patch.exits !== undefined) out.Exits = patch.exits === null ? null : checkExits(patch.exits);
+    if (patch.exitRules !== undefined) {
+      const onReply = isPlain(patch.exitRules) ? patch.exitRules.onReply : undefined;
+      if (patch.exitRules !== null && !['email', 'text', 'any'].includes(onReply as string)) throw invalid('Exit on reply must be email, text or any.', 'Choose which replies take a person out.');
+      out.ExitRules = patch.exitRules === null ? null : { onReply };
+    }
+    if (patch.replyMatch !== undefined) {
+      if (patch.replyMatch !== 'Thread' && patch.replyMatch !== 'AnyInbound') throw invalid('Which replies count is Thread (replies to this journey\'s messages) or AnyInbound (any email or text from the person).');
+      out.ReplyMatch = patch.replyMatch;
+    }
+    if (patch.window !== undefined) out.Window = patch.window === null ? null : checkWindow(patch.window);
+    if (patch.pauseDates !== undefined) out.PauseDates = patch.pauseDates === null || !patch.pauseDates.length ? null : checkPauses(patch.pauseDates);
+    if (patch.leaveWhenNoLongerMatching !== undefined) {
+      if (typeof patch.leaveWhenNoLongerMatching !== 'boolean') throw invalid('Leave when no longer matching is true or false.');
+      out.LeaveWhenNoLongerMatching = patch.leaveWhenNoLongerMatching;
+    }
+    if (patch.suppressionListIds !== undefined) out.SuppressionListIds = patch.suppressionListIds === null ? null : await visibleIds(tx, 'List', patch.suppressionListIds);
+    if (patch.suppressionSegmentIds !== undefined) out.SuppressionSegmentIds = patch.suppressionSegmentIds === null ? null : await visibleIds(tx, 'Segment', patch.suppressionSegmentIds);
     return update(tx, 'Automation', id, out, SYS);
   });
 }

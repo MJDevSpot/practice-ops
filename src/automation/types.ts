@@ -29,3 +29,10 @@ export interface Signal {
   kind: TriggerKind; subjectType: 'Contact' | 'Deal' | 'Account'; subjectId: string; contactId?: string;
   payload: Record<string, unknown>; causedByRunId?: string; depth?: number; dedupeKey: string; at: Date;
 }
+
+/** Phase 7 (#42). Journey exits; the reply channel comes from Automation.ExitRules (Phase 6 SequenceExitRules shape). Missing means all off. */
+export interface JourneyExits { reply: boolean; meeting: boolean; dealCreated: boolean; companyWide: boolean }
+/** Phase 7 (#42). Send window in the contact's time zone (days 1 = Monday .. 7 = Sunday). */
+export interface JourneyWindow { days: number[]; startMinute: number; endMinute: number }
+/** Phase 7 (#42). Dates (YYYY-MM-DD, inclusive) when send steps wait. */
+export interface PauseRange { from: string; to: string }

@@ -87,7 +87,8 @@ export async function withContactLinkToken(db: Db, url: string, sendId: string):
 const WEB_COLS = sql.raw(`e."id" as "Id", e."visitor_id" as "VisitorId", e."contact_id" as "ContactId", e."session_id" as "SessionId",
   e."type" as "Type", e."name" as "Name", e."url" as "Url", e."path" as "Path", e."referrer" as "Referrer", e."utm" as "Utm",
   e."properties" as "Properties", coalesce(e."is_bot", false) as "IsBot", e."source" as "Source", ${ISO('e."occurred_at"')} as "OccurredAt"`);
-const ofContact = (contactId: string) => sql`(e."contact_id" = ${contactId} or e."visitor_id" in (select "visitor_id" from "visitor" where "contact_id" = ${contactId}))`;
+// `= any(array(...))`, not `in (select ...)`: the planner then ORs the contact and visitor index scans instead of scanning web_event.
+const ofContact = (contactId: string) => sql`(e."contact_id" = ${contactId} or e."visitor_id" = any(array(select "visitor_id" from "visitor" where "contact_id" = ${contactId})))`;
 
 /** The contact's visitors' events, newest first, bots excluded. `before` is the Id of the last event on the previous page. */
 export async function webActivity(ctx: Ctx, contactId: string, opts?: { limit?: number; before?: string }): Promise<Row[]> {
@@ -120,7 +121,7 @@ registerTimelineSource('web', async (ctx, input): Promise<TimelineItem[]> => {
       (array_agg(e."path" order by e."occurred_at", e."id"))[1:20] as "Paths"
     from "web_event" e
     where e."type" = 'PageView' and e."session_id" is not null and not coalesce(e."is_bot", false)
-      and (e."contact_id" in (${contacts}) or e."visitor_id" in (select "visitor_id" from "visitor" where "contact_id" in (${contacts})))
+      and (e."contact_id" = any(array(${contacts})) or e."visitor_id" = any(array(select "visitor_id" from "visitor" where "contact_id" = any(array(${contacts})))))
     group by e."session_id"
     ${cur ? sql`having (${sql.raw(at)}, e."session_id" collate "C") < (${cur.at}, ${cur.id})` : sql``}
     order by "at" desc, e."session_id" collate "C" desc limit ${input.limit}`);

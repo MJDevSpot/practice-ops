@@ -29,9 +29,12 @@ function splitDelay(min: number): { n: number; unit: Unit } {
 }
 interface Form { stepNumber: number; type: StepRow['type']; delay: number; unit: Unit; emailId: string; textTemplateId: string; subject: string; body: string; taskTitle: string; variants: { key: string; subject: string }[] }
 
-/** Steps list and the form to add or change one. Steps can change only while the sequence is Draft or Paused; they are turned off, never deleted. */
-export function StepsEditor({ id, kind, status, canEdit, steps, emails, textEnabled = false, textTemplates = [], contacts = [], preview, maxSegments = 4 }: {
-  id: string; kind: string; status: string; canEdit: boolean; steps: StepRow[]; emails: { id: string; name: string }[];
+/**
+ * Steps list and the form to add or change one (sales sequences). Steps can change only while the sequence is Draft or
+ * Paused; they are turned off, never deleted. A retired marketing sequence (status "Retired") lists its steps read-only.
+ */
+export function StepsEditor({ id, status, canEdit, steps, textEnabled = false, textTemplates = [], contacts = [], preview, maxSegments = 4 }: {
+  id: string; status: string; canEdit: boolean; steps: StepRow[];
   /** Text steps are offered only when texting is turned on; templates are the Ready ones. */
   textEnabled?: boolean; textTemplates?: { id: string; name: string }[]; contacts?: ContactChoice[]; preview?: PreviewCall; maxSegments?: number;
 }) {
@@ -39,7 +42,7 @@ export function StepsEditor({ id, kind, status, canEdit, steps, emails, textEnab
   const router = useRouter();
   const [pending, start] = useTransition();
   const [form, setForm] = useState<Form | null>(null);
-  const sales = kind === 'Sales';
+  const retired = status === 'Retired';
   const locked = status !== 'Draft' && status !== 'Paused';
   const nextNumber = (steps.at(-1)?.stepNumber ?? 0) + 1;
   const blank = (): Form => ({ stepNumber: nextNumber, type: 'AutoEmail', delay: 0, unit: 'days', emailId: '', textTemplateId: '', subject: '', body: '', taskTitle: '', variants: [] });
@@ -47,14 +50,15 @@ export function StepsEditor({ id, kind, status, canEdit, steps, emails, textEnab
   const patch = (p: Partial<Form>) => setForm((f) => (f ? { ...f, ...p } : f));
 
   const submit = (f: Form, isActive = true) => start(async () => {
-    const email = f.type === 'AutoEmail' && !sales;
     const r = await act(saveStepAction(id, f.type === 'AutoText' ? { stepNumber: f.stepNumber, type: 'AutoText', delayMinutes: Math.round(f.delay * UNITS[f.unit]), textTemplateId: f.textTemplateId, isActive } : {
       stepNumber: f.stepNumber, type: f.type, delayMinutes: Math.round(f.delay * UNITS[f.unit]), isActive,
-      ...(email && f.emailId ? { emailId: f.emailId } : {}),
-      ...((sales && (f.type === 'AutoEmail' || f.type === 'ManualEmail')) ? { subject: f.subject, body: f.body } : {}),
+      ...((f.type === 'AutoEmail' || f.type === 'ManualEmail') ? { subject: f.subject, body: f.body } : {}),
       ...((f.type === 'Task' || f.type === 'LinkedInTask') ? { taskTitle: f.taskTitle } : {}),
       ...(f.variants.length >= 2 ? { variants: f.variants.map((v) => ({ key: v.key.trim(), ...(v.subject.trim() ? { subject: v.subject.trim() } : {}) })) } : {}),
-    }), 'Step saved');
+    }), (d: { FallbackWarnings?: { message: string }[] }) => (d.FallbackWarnings?.length
+      // Phase 7 (#36): a token without a fallback never blocks a sales step; the step saves and says so.
+      ? { title: 'Step saved, with a warning', body: d.FallbackWarnings.map((w) => w.message).join(' ') }
+      : { title: 'Step saved' }));
     if (r) { setForm(null); router.refresh(); }
   });
   const toggle = (s: StepRow) => submit({ ...edit(s) }, !s.isActive);
@@ -65,7 +69,8 @@ export function StepsEditor({ id, kind, status, canEdit, steps, emails, textEnab
         <h2 className="text-[18px] text-ink">Steps</h2>
         {!locked && canEdit && !form && <Button size="sm" onClick={() => setForm(blank())}>Add a step</Button>}
       </div>
-      {locked && <p className="mb-3 rounded-md bg-gold-wash px-3 py-2 text-[14px] font-semibold text-ink">Pause the sequence to edit it</p>}
+      {locked && !retired && <p className="mb-3 rounded-md bg-gold-wash px-3 py-2 text-[14px] font-semibold text-ink">Pause the sequence to edit it</p>}
+      {retired && <p className="mb-3 text-[14px] text-ink-soft">This sequence is retired. Its steps are kept to read.</p>}
       {!locked && !canEdit && <p className="mb-3 text-[14px] text-ink-soft">You can look at the steps but not change them.</p>}
 
       {steps.length === 0 ? <p className="text-[15px] text-ink-soft">No steps yet.</p> : (
@@ -108,15 +113,6 @@ export function StepsEditor({ id, kind, status, canEdit, steps, emails, textEnab
               </select>
             </div>
           </div>
-          {form.type === 'AutoEmail' && !sales && (
-            <div className="md:col-span-2">
-              <label className="label" htmlFor="st-email">Email (Ready marketing emails)</label>
-              <select id="st-email" className="field" required value={form.emailId} onChange={(e) => patch({ emailId: e.target.value })}>
-                <option value="">Choose an email</option>
-                {emails.map((o) => <option key={o.id} value={o.id}>{o.name}</option>)}
-              </select>
-            </div>
-          )}
           {form.type === 'AutoText' && (
             <div className="md:col-span-2">
               <label className="label" htmlFor="st-text">Text template (Ready templates only)</label>
@@ -128,7 +124,7 @@ export function StepsEditor({ id, kind, status, canEdit, steps, emails, textEnab
               {form.textTemplateId && preview && <div className="mt-3"><TextPreviewPanel templateId={form.textTemplateId} contacts={contacts} preview={preview} maxSegments={maxSegments} /></div>}
             </div>
           )}
-          {sales && (form.type === 'AutoEmail' || form.type === 'ManualEmail') && (
+          {(form.type === 'AutoEmail' || form.type === 'ManualEmail') && (
             <>
               <div className="md:col-span-2">
                 <label className="label" htmlFor="st-subject">Subject</label>

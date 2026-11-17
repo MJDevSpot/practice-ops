@@ -153,7 +153,7 @@ export function AnalyticsView({ objects, reports: r0, dashboards: d0, canEdit, c
                       {sel(`rb-g${i}`, 'Field', g.field, (v) => setGroups(groups.map((x, j) => (j === i ? { ...x, field: v } : x))), fieldOpts, 'Choose')}
                       {o?.dateFields.includes(g.field) && sel(`rb-b${i}`, 'By', g.bucket, (v) => setGroups(groups.map((x, j) => (j === i ? { ...x, bucket: v } : x))),
                         ['day', 'week', 'month', 'quarter'].map((b) => ({ value: b, label: b })), 'Exact')}
-                      <Button size="sm" onClick={() => setGroups(groups.filter((_, j) => j !== i))}>Remove</Button>
+                      <Button size="sm" aria-label={`Remove group ${i + 1}`} onClick={() => setGroups(groups.filter((_, j) => j !== i))}>Remove</Button>
                     </div>
                   ))}
                   <Button size="sm" onClick={() => setGroups([...groups, { field: '', bucket: '' }])}>Add group</Button>
@@ -164,7 +164,7 @@ export function AnalyticsView({ objects, reports: r0, dashboards: d0, canEdit, c
                     <div key={i} className="mb-2 flex flex-wrap items-end gap-2">
                       {sel(`rb-m${i}`, 'Function', m.fn, (v) => setMeasures(measures.map((x, j) => (j === i ? { ...x, fn: v as 'sum' } : x))), FNS.map((x) => ({ value: x, label: x })))}
                       {sel(`rb-mf${i}`, 'Of', m.field, (v) => setMeasures(measures.map((x, j) => (j === i ? { ...x, field: v } : x))), fieldOpts, m.fn === 'count' ? 'Records' : 'Choose')}
-                      <Button size="sm" onClick={() => setMeasures(measures.filter((_, j) => j !== i))}>Remove</Button>
+                      <Button size="sm" aria-label={`Remove measure ${i + 1}`} onClick={() => setMeasures(measures.filter((_, j) => j !== i))}>Remove</Button>
                     </div>
                   ))}
                   <Button size="sm" onClick={() => setMeasures([...measures, { fn: 'count', field: '' }])}>Add measure</Button>
@@ -182,7 +182,7 @@ export function AnalyticsView({ objects, reports: r0, dashboards: d0, canEdit, c
                     <div><label className="label" htmlFor={`rb-fv${i}`}>Value</label>
                       <input id={`rb-fv${i}`} className="field" value={f.value} maxLength={200} onChange={(e) => setFilters(filters.map((x, j) => (j === i ? { ...x, value: e.target.value } : x)))} /></div>
                   )}
-                  <Button size="sm" onClick={() => setFilters(filters.filter((_, j) => j !== i))}>Remove</Button>
+                  <Button size="sm" aria-label={`Remove filter ${i + 1}`} onClick={() => setFilters(filters.filter((_, j) => j !== i))}>Remove</Button>
                 </div>
               ))}
               <Button size="sm" onClick={() => setFilters([...filters, { field: '', op: 'eq', value: '' }])}>Add filter</Button>
@@ -223,13 +223,13 @@ export function AnalyticsView({ objects, reports: r0, dashboards: d0, canEdit, c
                     <td className="td">{text(rep.Name)}</td><td className="td">{text((rep.Spec as ReportSpec | undefined)?.object)}</td><td className="td">{rep.Shared === true ? 'Yes' : 'No'}</td>
                     <td className="td text-right">
                       <span className="inline-flex gap-1">
-                        <Button size="sm" disabled={pending} onClick={() => start(async () => {
+                        <Button size="sm" aria-label={`Run ${text(rep.Name)}`} disabled={pending} onClick={() => start(async () => {
                           const x = await act(actions.runSaved(text(rep.Id)));
                           if (x) setOpened({ title: text(rep.Name), vis: VIS.includes(rep.Visualization as Vis) ? (rep.Visualization as Vis) : 'Table', result: x });
                         })}>Run</Button>
-                        {canEdit && <Button size="sm" disabled={pending} onClick={() => loadReport(rep)}>Edit</Button>}
-                        {canExport && <a className="inline-flex h-8 items-center rounded-md border border-rule bg-surface px-3 text-[13px] font-semibold text-ink" download href={`/marketing/analytics/export?reportId=${encodeURIComponent(text(rep.Id))}`}>CSV</a>}
-                        {canEdit && <Button size="sm" disabled={pending} onClick={() => start(async () => {
+                        {canEdit && <Button size="sm" aria-label={`Edit ${text(rep.Name)}`} disabled={pending} onClick={() => loadReport(rep)}>Edit</Button>}
+                        {canExport && <a className="inline-flex h-8 items-center rounded-md border border-rule bg-surface px-3 text-[13px] font-semibold text-ink" download aria-label={`Download CSV of ${text(rep.Name)}`} href={`/marketing/analytics/export?reportId=${encodeURIComponent(text(rep.Id))}`}>CSV</a>}
+                        {canEdit && <Button size="sm" aria-label={`Delete ${text(rep.Name)}`} disabled={pending} onClick={() => start(async () => {
                           if (await act(actions.remove(text(rep.Id)), 'Report deleted.')) setReports((p) => p.filter((x) => x.Id !== rep.Id));
                         })}>Delete</Button>}
                       </span>
@@ -253,8 +253,8 @@ export function AnalyticsView({ objects, reports: r0, dashboards: d0, canEdit, c
                   <tr key={text(d.Id)} className="row">
                     <td className="td">{text(d.Name)}</td><td className="td num">{Array.isArray(d.Tiles) ? d.Tiles.length : 0}</td><td className="td">{d.Shared === true ? 'Yes' : 'No'}</td>
                     <td className="td text-right"><span className="inline-flex gap-1">
-                      <Button size="sm" disabled={pending} onClick={() => start(async () => { const x = await act(actions.runDashboard(text(d.Id))); if (x) setBoard({ title: text(d.Name), tiles: x.tiles }); })}>Open</Button>
-                      {canEdit && <Button size="sm" disabled={pending} onClick={() => start(async () => {
+                      <Button size="sm" aria-label={`Open ${text(d.Name)}`} disabled={pending} onClick={() => start(async () => { const x = await act(actions.runDashboard(text(d.Id))); if (x) setBoard({ title: text(d.Name), tiles: x.tiles }); })}>Open</Button>
+                      {canEdit && <Button size="sm" aria-label={`Delete ${text(d.Name)}`} disabled={pending} onClick={() => start(async () => {
                         if (await act(actions.removeDashboard(text(d.Id)), 'Dashboard deleted.')) setDashboards((p) => p.filter((x) => x.Id !== d.Id));
                       })}>Delete</Button>}
                     </span></td>

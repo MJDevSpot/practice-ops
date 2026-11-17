@@ -33,7 +33,7 @@ export function AccountsPanel({ accounts, platforms, canConnect, importNow, disc
       <Card className="overflow-x-auto">
         {accounts.length === 0 ? <EmptyState title="No ad accounts connected">Connect a platform above. Spend imports daily once an account is connected.</EmptyState> : (
           <table className="w-full">
-            <thead><tr><th className="th">Account</th><th className="th">Platform</th><th className="th">Status</th><th className="th">Last import</th><th className="th" /></tr></thead>
+            <thead><tr><th className="th">Account</th><th className="th">Platform</th><th className="th">Status</th><th className="th">Last import</th><th className="th"><span className="sr-only">Actions</span></th></tr></thead>
             <tbody>
               {accounts.map((a) => {
                 const id = text(a.Id);
@@ -49,8 +49,8 @@ export function AccountsPanel({ accounts, platforms, canConnect, importNow, disc
                     <td className="td text-right">
                       {canConnect && a.Status !== 'Disconnected' && (
                         <div className="flex justify-end gap-2">
-                          <Button size="sm" disabled={pending} onClick={() => run(() => act(importNow(id), 'Import finished'))}>Import now</Button>
-                          <Button size="sm" variant="danger" disabled={pending} onClick={() => setConfirming(id)}>Disconnect</Button>
+                          <Button size="sm" aria-label={`Import now for ${text(a.Name)}`} disabled={pending} onClick={() => run(() => act(importNow(id), 'Import finished'))}>Import now</Button>
+                          <Button size="sm" variant="danger" aria-label={`Disconnect ${text(a.Name)}`} disabled={pending} onClick={() => setConfirming(id)}>Disconnect</Button>
                         </div>
                       )}
                       {confirming === id && (

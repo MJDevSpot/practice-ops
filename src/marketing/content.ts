@@ -139,7 +139,7 @@ export async function saveSection(ctx: Ctx, input: { name: string; blocks: unkno
 
 /** Replaces every `section` block (root and columns) with a copy of the saved section's blocks under fresh ids. */
 async function expandSections(ctx: Ctx, doc: Doc): Promise<Doc> {
-  const out: Doc = { version: 1, root: [], blocks: { ...doc.blocks } };
+  const out: Doc = { ...doc, version: 1, root: [], blocks: { ...doc.blocks } }; // keeps subjectVariants and any other top-level key (#35)
   const used = new Set(Object.keys(doc.blocks));
   const fresh = (): string => {
     let id: string;
@@ -198,6 +198,39 @@ async function fillAssetSources(ctx: Ctx, doc: Doc): Promise<void> {
 
 /* ------------------------------------------------------------------ versions */
 
+type Rendered = { html: string; text: string; sizeBytes: number; links: string[]; errors: string[] };
+
+/** Renders the email's current draft (sections expanded, asset sources filled) exactly as saveVersion stores it. Writes nothing. */
+async function renderDraft(ctx: Ctx, email: Row): Promise<{ document: Doc; rendered: Rendered }> {
+  const draft = email.Document as Doc | null;
+  if (!isObj(draft) || !Array.isArray((draft as Doc).root) || !isObj((draft as Doc).blocks)) throw invalid('This email has no content to save.');
+  const brand = await brandKitRow(ctx);
+  if (email.Kind === 'Plain') {
+    const p = renderPlain(plainBody(draft));
+    return { document: draft, rendered: { ...p, sizeBytes: Buffer.byteLength(p.html), errors: [] } };
+  }
+  const document = await expandSections(ctx, structuredClone(draft));
+  await fillAssetSources(ctx, document);
+  const parsed = blockDocumentSchema.safeParse(document);
+  if (!parsed.success) throw invalid(`The email content is not valid: ${messages(parsed.error)}.`, 'Fix the block it names and save again.');
+  return { document, rendered: await renderDocument(parsed.data, brand, { messageClass: email.Class }) };
+}
+
+/**
+ * The draft rendered as an unsaved EmailVersion row (Id null, VersionNumber 0, no check results), for a live preview.
+ * Needs marketing.view. Writes nothing; a draft that renders nothing is refused with the reason (check errors do not block it).
+ */
+export async function draftVersion(ctx: Ctx, emailId: string): Promise<Row> {
+  need(ctx, 'marketing.view', 'preview emails');
+  const email = await get(ctx, 'Email', emailId);
+  const { document, rendered } = await renderDraft(ctx, email);
+  if (!rendered.html) throw invalid(`The draft cannot be previewed yet: ${rendered.errors.slice(0, 3).join('; ') || 'it renders empty'}.`, 'Fix the block it names.');
+  return {
+    Id: null, EmailId: emailId, VersionNumber: 0, Document: document, Subject: email.Subject ?? null, PreviewText: email.PreviewText ?? null,
+    Html: rendered.html, Text: rendered.text, Links: rendered.links,
+  };
+}
+
 /**
  * Renders the draft with the current brand kit and stores it as the next EmailVersion (max + 1; saving twice with no
  * change still makes a new version). Render errors become error-level CheckResults, and the registered checker adds its
@@ -207,21 +240,7 @@ export async function saveVersion(ctx: Ctx, emailId: string): Promise<Row> {
   need(ctx, 'marketing.edit', 'save email versions');
   return withTx(ctx, async (tx) => {
     const email = await get(tx, 'Email', emailId);
-    const draft = email.Document as Doc | null;
-    if (!isObj(draft) || !Array.isArray((draft as Doc).root) || !isObj((draft as Doc).blocks)) throw invalid('This email has no content to save.');
-    const brand = await brandKitRow(tx);
-    let document: Doc = draft;
-    let rendered: { html: string; text: string; sizeBytes: number; links: string[]; errors: string[] };
-    if (email.Kind === 'Plain') {
-      const p = renderPlain(plainBody(draft));
-      rendered = { ...p, sizeBytes: Buffer.byteLength(p.html), errors: [] };
-    } else {
-      document = await expandSections(tx, structuredClone(draft));
-      await fillAssetSources(tx, document);
-      const parsed = blockDocumentSchema.safeParse(document);
-      if (!parsed.success) throw invalid(`The email content is not valid: ${messages(parsed.error)}.`, 'Fix the block it names and save again.');
-      rendered = await renderDocument(parsed.data, brand, { messageClass: email.Class });
-    }
+    const { document, rendered } = await renderDraft(tx, email);
     const t = OBJECTS.EmailVersion!.table;
     const [m] = await rows<{ n: number }>(tx.db, sql`select coalesce(max("version_number"), 0)::int as "n" from ${sql.raw(`"${t}"`)} where "email_id" = ${emailId}`);
     const n = (m?.n ?? 0) + 1;

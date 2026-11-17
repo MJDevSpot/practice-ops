@@ -7,6 +7,7 @@ import { useState, useTransition } from 'react';
 import { useAct, useToast } from '@/components/shell';
 import { Button, Card, cx, EmptyState } from '@/components/ui';
 import { bulkUpdateAction, saveViewAction } from './actions';
+import { AddToCampaign } from './add-to-campaign';
 import { cellText, FILTER_OPS, listQuery, rowHref, type ListFilter, type ListSort } from './logic';
 
 export interface FieldMeta { name: string; label: string; kind: string; options?: string[]; editable: boolean }
@@ -209,6 +210,7 @@ export function ListScreen(p: Props) {
     <>
       <Controls {...p} />
       {p.canWrite && selected.length > 0 && <BulkBar p={p} selected={selected} clear={() => setSelected([])} />}
+      {p.canWrite && p.object === 'Contact' && selected.length > 0 && <AddToCampaign ids={selected} />}
       {p.error ? (
         <Card className="p-5 text-ink" role="alert">{p.error}</Card>
       ) : p.rows.length === 0 ? (

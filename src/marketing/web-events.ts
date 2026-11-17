@@ -2,12 +2,13 @@
 import { randomUUID } from 'node:crypto';
 import { sql } from 'drizzle-orm';
 import { rows, type Db, type Row } from '../db/client';
-import { STATUS_FOR } from '../api/rest';
+import { AUTH_FAIL_LIMIT, authFailureBucket, authFailures, STATUS_FOR } from '../api/rest';
 import { emitSignal } from '../automation/signals';
 import { API_KEY_PATTERN, authenticateApiKey } from '../platform/api-keys';
 import { need, type Ctx } from '../platform/context';
 import { invalid, OpsError } from '../platform/errors';
 import * as ledger from '../platform/ledger';
+import { hit } from '../public/ratelimit';
 import { verifyToken } from '../public/tokens';
 import { identify, identifyFromLinkToken } from './identity';
 import { WEB_EVENT_TYPES } from './p3-objects';
@@ -260,7 +261,7 @@ async function countEvents(db: Db, prefix: string, n: number, now: Date): Promis
   return { allowed: Number(r?.hits ?? n) <= EVENTS_PER_KEY_PER_MINUTE, resetAt: new Date(start + ms) };
 }
 
-/** POST /api/v1/events: authenticates the API key, rate limits per key (600 events a minute), ingests, and answers the
+/** POST /api/v1/events: authenticates the API key (failures limited per client IP, shared with the REST API), rate limits per key (600 events a minute), ingests, and answers the
  *  REST envelope `{ok, data}` or `{ok:false, error}`. Never records the caller's IP. */
 export async function handleEvents(req: Request, deps?: { db?: Db; now?: Date }): Promise<Response> {
   const requestId = randomUUID();
@@ -268,7 +269,19 @@ export async function handleEvents(req: Request, deps?: { db?: Db; now?: Date })
     if (req.method.toUpperCase() !== 'POST') throw new OpsError('UNSUPPORTED', `${req.method} is not available on this path.`, 'Use POST.');
     const db = deps?.db ?? (await (await import('../services')).database()).db;
     const now = deps?.now ?? new Date();
-    const ctx = await authenticateApiKey(db, req.headers.get('authorization'), now);
+    const bucket = authFailureBucket(req);
+    const failures = await authFailures(db, bucket, now);
+    if (failures.hits >= AUTH_FAIL_LIMIT) {
+      const retry = Math.min(WINDOW_SECONDS, Math.max(1, Math.ceil((failures.resetAt.getTime() - now.getTime()) / 1000)));
+      return failure(new OpsError('RATE_LIMITED', 'Too many failed sign-ins from this address.', 'Check the API key, wait a minute and try again.'), { 'Retry-After': String(retry) });
+    }
+    let ctx: Ctx;
+    try {
+      ctx = await authenticateApiKey(db, req.headers.get('authorization'), now);
+    } catch (e) {
+      if (e instanceof OpsError && e.code === 'UNAUTHENTICATED') await hit(db, bucket, AUTH_FAIL_LIMIT, WINDOW_SECONDS, now);
+      throw e;
+    }
     need(ctx, 'marketing.sendEvents', 'send events through the events API');
     const body = await readJson(req);
     const events = isPlain(body) && Array.isArray(body.events) ? body.events : null;

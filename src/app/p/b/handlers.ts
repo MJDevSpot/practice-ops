@@ -1,15 +1,19 @@
 /** Public booking routes (package 3.B2): page with slot picker, book, manage and cancel. Wrapped by publicRoute. */
-import { botVerifier } from '../../../integrations/turnstile';
+import { botVerifier, HONEYPOT_FIELD, honeypotCheck } from '../../../integrations/turnstile';
 import { book, bookingForManage, cancelBooking, formatInZone, isTimeZone, publicPage, slots } from '../../../marketing/booking';
 import { OpsError } from '../../../platform/errors';
+import { hit } from '../../../public/ratelimit';
 import type { PublicHandler } from '../../../public/route';
+import { keyedHash } from '../../../public/tokens';
 import { bookingForm, dayLabel, esc, page, timeLabel, TZ_SCRIPT } from './html';
 
 const BODY_MAX = 32 * 1024;
 const DAYS_SHOWN = 7;
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const VISITOR_RE = /^[A-Za-z0-9_-]{22}$/;
-const RESERVED = new Set(['startAt', 'timeZone', 'name', 'email', 'clientKey', 'visitorId', 'botToken', 'cf-turnstile-response', 'answers']);
+const RESERVED = new Set(['startAt', 'timeZone', 'name', 'email', 'clientKey', 'visitorId', 'botToken', 'cf-turnstile-response', 'answers', 'renderedAt', HONEYPOT_FIELD]);
+/** Booking attempts per client (keyed IP hash) per minute, across every booking page. */
+const CLIENT_LIMIT = 5;
 const STATUS: Record<string, number> = { VALIDATION: 400, NOT_FOUND: 404, CONFLICT: 409, RATE_LIMITED: 429, UNAVAILABLE: 503, UNAUTHENTICATED: 401, PERMISSION_DENIED: 403 };
 
 /** Path segments after /p/b/, decoded ('' for a malformed one). */
@@ -58,7 +62,7 @@ export const pageGet: PublicHandler = async (req, h) => {
   const nav = `<nav>${from > today ? `<a href="${esc(`${base}&from=${shift(-DAYS_SHOWN)}`)}">Earlier</a>` : '<span></span>'}<a href="${esc(`${base}&from=${shift(DAYS_SHOWN)}`)}">Later</a></nav>`;
   const zone = `<p class="muted">Times are shown in ${esc(tz)}.</p>`;
   const body = r.slots.length
-    ? bookingForm({ slug: info.slug, tz, slots: r.slots, questions: info.questions, siteKey: siteKey(), visitorId: visitorCookie(req) })
+    ? bookingForm({ slug: info.slug, tz, slots: r.slots, questions: info.questions, siteKey: siteKey(), visitorId: visitorCookie(req), now: h.now })
     : '<p class="msg">No times are free this week. Try later dates.</p>';
   return page(info.name, `${head}${zone}${nav}${body}`, { script: asked ? undefined : TZ_SCRIPT, turnstile: !!siteKey() && r.slots.length > 0 });
 };
@@ -79,7 +83,8 @@ async function readBody(req: Request): Promise<{ json: boolean; fields: Record<s
 }
 const str = (v: unknown): string => (typeof v === 'string' ? v : '');
 
-/** POST /p/b/<slug>/book: JSON or a form post; replies with the confirmation (and manage link) or the reason it failed. */
+/** POST /p/b/<slug>/book: JSON or a form post; replies with the confirmation (and manage link) or the reason it failed. At most five
+ *  attempts a minute per client; without Turnstile, a filled honeypot or a post under 2 s after render (signed time) books nothing. */
 export const bookPost: PublicHandler = async (req, h) => {
   const slug = segments(req)[0] ?? '';
   let json = (req.headers.get('content-type') ?? '').includes('json');
@@ -88,6 +93,11 @@ export const bookPost: PublicHandler = async (req, h) => {
     const body = await readBody(req);
     json = body.json;
     const b = body.fields;
+    const byClient = await hit(h.db, `book:ip:${keyedHash(h.ip)}`, CLIENT_LIMIT, 60, h.now);
+    if (!byClient.allowed) throw new OpsError('RATE_LIMITED', 'Too many booking attempts.', 'Wait a minute and try again.');
+    if (!botVerifier() && !honeypotCheck(b, str(b.renderedAt), h.now).ok) {
+      throw new OpsError('VALIDATION', 'We could not confirm this booking came from a person.', 'Reload the page and try again.');
+    }
     const answers: Record<string, string> = {};
     const source = json ? (b.answers && typeof b.answers === 'object' && !Array.isArray(b.answers) ? b.answers as Record<string, unknown> : {}) : b;
     for (const [k, v] of Object.entries(source)) if (!RESERVED.has(k) && typeof v === 'string') answers[k] = v;

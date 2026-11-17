@@ -74,8 +74,8 @@ export const MARKETING_TOOLS: ToolDef[] = [
     run: (ctx, a) => mkt.preview.previewAs(ctx, a),
   }),
   tool({
-    name: 'check_email', title: 'Check an email version before sending', kind: 'read', input: { versionId: id('saved email version (CurrentVersionId from get_email)', 'save_email_version and get_email') },
-    description: 'Pre-send checks on the saved version: broken links, missing alt text, unresolved merge fields, unsubscribe link and postal address, size (102 KB clips in Gmail), subject length. Each result is an error (blocks sending) or a warning.',
+    name: 'check_email', title: 'Check an email version before sending', kind: 'write', input: { versionId: id('saved email version (CurrentVersionId from get_email)', 'save_email_version and get_email') },
+    description: 'Pre-send checks on the saved version: broken links, missing alt text, unresolved merge fields, unsubscribe link and postal address, size (102 KB clips in Gmail), subject length. Stores the results on the version. Each result is an error (blocks sending) or a warning.',
     run: (ctx, a) => mkt.checks.checkVersion(ctx, a.versionId),
   }),
   tool({
@@ -197,7 +197,7 @@ export const MARKETING_TOOLS: ToolDef[] = [
   tool({
     name: 'create_sequence', title: 'Create a sequence', kind: 'write',
     input: { name: z.string().min(1), kind: z.enum(['Marketing', 'Sales']).describe('Marketing sends designed email to an audience; Sales sends plain text from the person\'s own mailbox.'), subscriptionTypeId: id('subscription type', 'describe_marketing').optional() },
-    description: 'Creates a draft sequence. Add steps with save_sequence_step. A person must confirm activate_sequence (Marketing) and enroll_in_sequence before anything sends.',
+    description: 'Creates a draft sequence. Add steps with save_sequence_step. Marketing is retired and refused (MARKETING_SEQUENCES_RETIRED): build a journey instead.',
     run: (ctx, a) => mkt.sequences.createSequence(ctx, a),
   }),
   tool({
@@ -220,9 +220,11 @@ export const MARKETING_TOOLS: ToolDef[] = [
       name: z.string().min(1), emailId: id('Ready marketing email', 'list_emails').optional().describe('Email broadcasts: the email to send.'),
       medium: z.enum(['Email', 'Text']).optional().describe('Email (default) or Text. Never changes later.'),
       textTemplateId: id('Ready text template', 'list_text_templates').optional().describe('Text broadcasts: the approved text template to send.'), segmentId: id('segment', 'list_segments').optional(), listId: id('list', 'create_list').optional(),
-      excludeListIds: z.array(z.string()).optional().describe('Ids of lists whose members are left out.'), campaignId: id('campaign', 'create_campaign').optional(),
+      excludeListIds: z.array(z.string()).optional().describe('Ids of lists whose members are left out.'),
+      excludeSegmentIds: z.array(z.string().min(1)).max(50).optional().describe('Ids of segments (list_segments) whose current members are left out when the broadcast is prepared for sending, after the exclude lists.'),
+      campaignId: id('campaign', 'create_campaign').optional(),
     },
-    description: 'Creates a draft broadcast of one marketing email (or, with medium Text, one Ready text template) to exactly one segment or one list. It sends nothing: a person must confirm schedule_broadcast. Set the time with update_broadcast.',
+    description: 'Creates a draft broadcast of one marketing email (or, with medium Text, one Ready text template) to exactly one segment or one list, minus any exclude lists and exclude segments. It sends nothing: a person must confirm schedule_broadcast. Set the time with update_broadcast.',
     run: (ctx, a) => mkt.broadcasts.createBroadcast(ctx, a),
   }),
   tool({
@@ -234,8 +236,9 @@ export const MARKETING_TOOLS: ToolDef[] = [
         variants: z.array(z.object({ key: z.string(), subject: z.string().optional(), fromName: z.string().optional(), emailVersionId: z.string().optional() })).min(2),
         samplePercent: z.number().min(1).max(50).describe('Percent of the audience that gets the test, split evenly.'), waitMinutes: z.number().int().min(1).describe('Minutes to wait before the winner goes to the rest.'),
       }).optional(),
+      excludeSegmentIds: z.array(z.string().min(1)).max(50).optional().describe('Draft only. Replaces the segments (list_segments) whose current members are left out; [] for none.'),
     },
-    description: 'Edits a draft or paused broadcast: send time, recipient time zone, throttle (emails per hour), unengaged inclusion and A/B test. It does not schedule it; a person must confirm schedule_broadcast.',
+    description: 'Edits a draft or paused broadcast: send time, recipient time zone, throttle (emails per hour), unengaged inclusion, A/B test and (draft only) the segments to leave out. It does not schedule it; a person must confirm schedule_broadcast.',
     run: (ctx, { broadcastId, ...patch }) => mkt.broadcasts.updateBroadcast(ctx, broadcastId, patch),
   }),
   tool({
@@ -252,6 +255,16 @@ export const MARKETING_TOOLS: ToolDef[] = [
     name: 'pause_sequence', title: 'Pause a sequence', kind: 'write', input: { sequenceId: id('sequence', 'create_sequence') },
     description: 'Pauses an Active sequence: enrolled contacts keep their place and nothing sends until a person activates it again.',
     run: (ctx, a) => mkt.sequences.pauseSequence(ctx, a.sequenceId),
+  }),
+  tool({
+    name: 'set_sequence_exit_rules', title: 'Set when people leave a sequence', kind: 'write',
+    input: {
+      sequenceId: id('sequence', 'create_sequence'),
+      goal: z.unknown().optional().describe('Segment rule tree (same grammar as create_segment); a contact who matches leaves with reason Goal at the next run. Null clears it.'),
+      endForCompanyOnReply: z.boolean().optional().describe('True: one reply ends the sequence for everyone at the same company.'),
+    },
+    description: 'Sets the exits a sequence adds to the ones that always apply (reply, meeting booked, deal created, unsubscribe, bounce): a goal rule, and whether a reply ends it for the whole company. It only ever takes people out sooner, so it is allowed while the sequence is Active.',
+    run: (ctx, a) => mkt.sequences.setExitRules(ctx, a),
   }),
   tool({
     name: 'record_opt_out', title: 'Record an opt-out', kind: 'write',
@@ -273,11 +286,10 @@ export const MARKETING_TOOLS: ToolDef[] = [
   tool({
     name: 'enroll_in_sequence', title: 'Enrol contacts in a sequence', kind: 'write',
     input: { sequenceId: id('Active sequence', 'create_sequence and activate_sequence'), contactIds, mailboxConnectionId: z.string().optional().describe('Sales sequences: the caller\'s own connected mailbox. Default: the first that can send.') },
-    description: 'Enrols contacts so the sequence starts sending to them. A person must confirm when the sequence is Marketing, or when the number of contacts is above AgentSendThreshold (see describe_marketing); then this returns a summary and a confirmation_token and nothing changes until it is confirmed. '
+    description: 'Enrols contacts so the sequence starts sending to them. Marketing sequences are retired and refused (MARKETING_SEQUENCES_RETIRED). A person must confirm when the number of contacts is above AgentSendThreshold (see describe_marketing); then this returns a summary and a confirmation_token and nothing changes until it is confirmed. '
       + 'Contacts already in a sequence of the same kind are skipped (already_in_sequence); the send gate still blocks anyone unsubscribed or suppressed at each send.',
     humanWhen: async (ctx, a) => {
-      const seq = await rec.get(ctx, 'Sequence', a.sequenceId);
-      if (seq.Kind === 'Marketing') return true;
+      await rec.get(ctx, 'Sequence', a.sequenceId); // NOT_FOUND before any confirmation; a Marketing one is refused by enroll (retired)
       return uniq(a.contactIds).length > Number((await mkt.settingsRow(ctx)).AgentSendThreshold ?? 0);
     },
     prepare: async (ctx, a) => {

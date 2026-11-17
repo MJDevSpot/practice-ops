@@ -49,18 +49,21 @@ function throwIfFatal(f: Failure, secrets: (string | undefined)[]): void {
   if (f.status === 401 || f.code === 190) {
     throw new OpsError('TOKEN_REVOKED', 'Meta refused the stored sign-in.', 'Reconnect the Meta ad account.');
   }
+  // SR-19: our own sentence is the message; Meta's text is data, under details.untrustedPlatformText.
   if (f.status === 429 || (f.code !== undefined && RATE_CODES.has(f.code))) {
-    throw new OpsError('RATE_LIMITED', scrub(`Meta is rate limiting requests (${f.status}): ${detail}`, secrets), 'This retries automatically.', { retry: true });
+    throw new OpsError('RATE_LIMITED', `Meta is rate limiting requests (${f.status}).`, 'This retries automatically.',
+      { retry: true, status: f.status, untrustedPlatformText: detail });
   }
   if (f.status >= 500) {
-    throw new OpsError('UNAVAILABLE', scrub(`Meta had a server error (${f.status}): ${detail}`, secrets), 'This retries automatically.', { retry: true });
+    throw new OpsError('UNAVAILABLE', `Meta had a server error (${f.status}).`, 'This retries automatically.',
+      { retry: true, status: f.status, untrustedPlatformText: detail });
   }
 }
 
 function refusal(f: Failure, secrets: (string | undefined)[]): OpsError {
   throwIfFatal(f, secrets);
-  return new OpsError('UNAVAILABLE', scrub(`Meta refused the request (${f.status}): ${scrub(f.text, secrets, 400)}`, secrets),
-    'Check the Meta connection and the account settings, then try again.');
+  return new OpsError('UNAVAILABLE', `Meta refused the request (${f.status}).`, 'Check the Meta connection and the account settings, then try again.',
+    { status: f.status, untrustedPlatformText: scrub(f.text, secrets, 400) });
 }
 
 /** A Graph URL we may send a token to; strips any access_token a paging link carries. */
