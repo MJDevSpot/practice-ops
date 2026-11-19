@@ -102,6 +102,23 @@ function sameFolder(from: string, next: string): boolean {
   return from === 'inbox' && !WELL_KNOWN.has(next.toLowerCase());
 }
 
+/**
+ * Why the token endpoint refused, as " (invalid_client, 7000215)" or "". Only Microsoft's short error name and numeric
+ * AADSTS codes are kept, each checked for shape; the free-text description is never read, so nothing here can carry
+ * provider data or a secret into a log line.
+ */
+async function refusalReason(res: Res): Promise<string> {
+  let body: Json | null = null;
+  try { body = (await res.json()) as Json | null; } catch { return ''; }
+  if (typeof body !== 'object' || body === null) return '';
+  const name = typeof body.error === 'string' && /^[a-z_]{1,40}$/.test(body.error) ? body.error : '';
+  const codes = Array.isArray(body.error_codes)
+    ? (body.error_codes as unknown[]).filter((c): c is number => Number.isInteger(c) && (c as number) > 0 && (c as number) < 1e8).slice(0, 3)
+    : [];
+  const parts = [name, ...codes.map(String)].filter(Boolean);
+  return parts.length ? ` (${parts.join(', ')})` : '';
+}
+
 /** The Microsoft adapter. `fetch`, `now` and `env` are injectable; nothing runs until a method is called. */
 export function createMicrosoftProvider(opts: { fetch?: GraphFetch; now?: () => Date; env?: Record<string, string | undefined> } = {}): MailboxProvider {
   const send: GraphFetch = opts.fetch ?? (async (url, init) => {
@@ -199,7 +216,7 @@ export function createMicrosoftProvider(opts: { fetch?: GraphFetch; now?: () => 
       const res = await request('POST', endpoint('token'), {
         form: { client_id: c.id, client_secret: c.secret, code, redirect_uri: redirectUri, grant_type: 'authorization_code', scope: MICROSOFT_SCOPES.join(' ') },
       });
-      if (res.status !== 200) throw new OpsError('VALIDATION', 'Microsoft did not accept the sign-in.', 'Start connecting again from Settings.');
+      if (res.status !== 200) throw new OpsError('VALIDATION', `Microsoft did not accept the sign-in${await refusalReason(res)}.`, 'Start connecting again from Settings.');
       const tokens = tokensFrom((await res.json()) as Json);
       const me = await request('GET', `${GRAPH}/me?${new URLSearchParams({ $select: 'mail,userPrincipalName' })}`, { token: tokens.accessToken });
       if (me.status !== 200) throw new OpsError('VALIDATION', 'Microsoft did not say which mailbox was connected.', 'Start connecting again and allow reading your profile.');

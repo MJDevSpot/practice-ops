@@ -110,7 +110,7 @@ The intake path has no browser checks because the caller is a server that holds 
 
 A validation problem (a bad email, a missing required field, an unknown option) returns a plain message naming the field and stores nothing. A failure to add to the list or enrol in the sequence is logged and does not undo the submission. If the campaign membership write fails, the submission still commits and a job retries the membership. If a double opt-in form has no confirmation email, the submission stays PendingConfirm and the problem is logged.
 
-One thing is stored but not acted on: the form's `NotifyUserIds` can be set on the form settings panel, but no code in `src/marketing/submit.ts` sends a notification when a submission is accepted. To notify someone, attach a `notify` action to the form (see per-asset actions) or use a journey.
+The form's `NotifyUserIds`, set on the form settings panel, names the users who get an in-app notification for each accepted submission (for a double opt-in form, when the address is confirmed). The notification opens the contact. Only active users are notified, and no email is sent; for an email or a task, attach an action to the form (see per-asset actions) or use a journey.
 
 ### Screens and tools
 
@@ -266,7 +266,7 @@ A graph is `{ start, steps }` where steps are keyed by stable ids (`src/automati
 - every `next`, `yes` and `no` names a step that exists;
 - there are no loops (the graph is a directed acyclic graph);
 - every step can be reached from the start;
-- it has at most 100 steps (the MCP tool accepts at most 50);
+- it has at most 100 steps;
 - steps that need a person (send email, send text, wait for event, list add and remove, sequence enrol and exit) appear only when the subject is a Contact;
 - each step's configuration is valid, for example a `send_text` step names an approved text template.
 

@@ -416,8 +416,7 @@ Names and purpose only. The source is `.env.example`; local development needs no
 | `META_APP_ID`, `META_APP_SECRET` | Meta ads |
 | `LINKEDIN_CLIENT_ID`, `LINKEDIN_CLIENT_SECRET` | LinkedIn ads |
 
-The code also reads the Clerk keys (`NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY`, `CLERK_SECRET_KEY`), which `.env.example`
-does not list, and the platform's own `VERCEL_ENV` and `NODE_ENV`. `docs/runbook.md` describes the effect of rotating
+The code also reads the platform's own `VERCEL_ENV` and `NODE_ENV`. `docs/runbook.md` describes the effect of rotating
 each secret.
 
 ## Deployment

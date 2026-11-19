@@ -194,6 +194,19 @@ describe('attributeDeal', () => {
     for (const r of await stored(deal, 'Created')) expect(r).toMatchObject({ touchpoint_id: t, campaign_id: camp, channel: 'PaidSocial', weight: 10_000 });
   });
 
+  it('a won deal marks its contact Converted in the campaigns that touched it; a deal that is only created does not', async () => {
+    const c = await contact();
+    const camp = (await create(w.owner, 'Campaign', { Name: uniq('Camp') }, { system: true })).Id as string;
+    await touch(c, at(-3), { CampaignId: camp, Channel: 'Email' });
+    const deal = await newDeal(c);
+    await attributeDeal(w.owner, deal, 'Created');
+    const member = () => rows<{ status: string }>(db(), sql`select "status" from "campaign_member" where "campaign_id" = ${camp} and "contact_id" = ${c}`);
+    expect(await member()).toHaveLength(0);
+    await moveDeal(later(w.owner, at(5)), { deal, stage: 'Won' });
+    await attributeDeal(later(w.owner, at(6)), deal, 'Won');
+    expect(await member()).toEqual([{ status: 'Converted' }]);
+  });
+
   it('merges the touches of every deal contact', async () => {
     const c1 = await contact();
     const c2 = await contact();

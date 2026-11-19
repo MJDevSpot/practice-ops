@@ -47,6 +47,15 @@ export function utmFor(campaign: Row | null, asset: { kind: string; name: string
   return { utm_source: 'practice-ops', utm_medium: 'email', utm_campaign: typeof u === 'string' && u ? u : 'none', utm_content: slug(asset.name) || 'none' };
 }
 
+/** The campaign a send went out under: its broadcast's, else its journey's. Null for mail tied to no campaign. */
+export async function campaignOfSend(ctx: Ctx, sendId: string): Promise<string | null> {
+  const [r] = await rows<{ c: string | null }>(ctx.db, sql`select coalesce(b."campaign_id", a."campaign_id") as "c" from "send" s
+    left join "broadcast" b on b."id" = s."broadcast_id"
+    left join "automation_run" r on r."id" = s."automation_run_id" left join "automation" a on a."id" = r."automation_id"
+    where s."id" = ${sendId}`);
+  return r?.c ?? null;
+}
+
 /**
  * Records that contacts reached `status` in a campaign: creates missing members and moves existing ones only forward
  * (Targeted < Sent < Engaged < Responded < Converted). Returns how many members were created or advanced.

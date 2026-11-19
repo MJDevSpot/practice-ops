@@ -6,7 +6,9 @@ import { OpsError } from '../platform/errors';
 import { SITE } from '../site/config';
 import { inputShape, runTool, TOOLS, type ToolDef } from './tools';
 
-const INSTRUCTIONS = `${SITE.product} is the practice-management system of ${SITE.company}: accounts, contracts, projects, tasks, time, cost and profitability.
+const INSTRUCTIONS = `${SITE.product} is the practice-management system of ${SITE.company}: accounts, contracts, projects, tasks, time, cost and profitability;
+a CRM (contacts, deals, pipelines, quotes, activities); and marketing (emails, lists and segments, broadcasts, journeys, forms, scoring, booking, texts,
+ads, attribution, reports). describe_objects, describe_marketing, describe_tracking and describe_texting explain each area before you act in it.
 You act as the signed-in user, with that user's permissions and nothing more. Every call is recorded in the audit trail.
 
 Units: money is integer cents (USD), time is integer minutes, quantities are hundredths.
@@ -17,7 +19,9 @@ item, and closing or reopening a period return a
 summary and a confirmation_token. Show the summary to the person. Commit only after they explicitly confirm.
 Fields you may not see (cost rates, cost, margin) are absent or null. Do not infer or estimate them.
 The monthly close is a checklist the system keeps (get_close_status). Your part is to ask the person each open question in plain words and
-record their own answer; you never answer a close question yourself, and only a person decides to close a month.`;
+record their own answer; you never answer a close question yourself, and only a person decides to close a month.
+Marketing mail and texts go only to people who may receive them: consent, suppression and frequency rules are checked at send time and cannot be
+overridden. Scheduling a broadcast and activating a journey are human decisions.`;
 
 const ENVELOPE = {
   ok: z.boolean(),

@@ -13,7 +13,7 @@ import { dryRun, need } from '../platform/context';
 import * as rec from '../platform/records';
 import { tool, type ToolDef } from './tool-kit';
 
-const MAX_STEPS = 50;
+const MAX_STEPS = 100; // the same ceiling as src/automation/versions.ts
 const id = (what: string, first: string) => z.string().min(1).max(64).describe(`Id of the ${what}. Call ${first} first to find it; names are not accepted here.`);
 const limit = (max: number) => z.number().int().min(1).max(max).optional().describe(`Page size, at most ${max}.`);
 const text = (max: number) => z.string().min(1).max(max);
@@ -34,7 +34,7 @@ const graph = z.object({
   start: z.string().min(1).max(64),
   steps: z.record(z.string().max(64), step).refine((s) => Object.keys(s).length <= MAX_STEPS, `At most ${MAX_STEPS} steps.`),
 }).describe(`An automation graph { start, steps }: steps keyed by id, each { id, type, config, next | yes + no }. A DAG, at most ${MAX_STEPS} steps. `
-  + 'Step types: wait { minutes }, wait_for_event, branch, send_email { emailId }, set_field, create_task, create_deal, notify, webhook { url } (https only), list_add, list_remove, sequence_enroll, sequence_exit, exit. '
+  + 'Step types: wait { minutes }, wait_for_event, branch, send_email { emailId }, send_text, set_field, create_task, create_deal, notify, webhook { url } (https only), list_add, list_remove, sequence_enroll, sequence_exit, exit. '
   + 'All delays are in minutes. Call get_automation first to see the current graph.');
 const trigger = z.object({
   id: z.string().min(1).max(64), kind: z.enum(TRIGGER_KINDS), object: z.enum(['Contact', 'Account', 'Deal', 'Activity']).optional(), field: z.string().max(64).optional(),

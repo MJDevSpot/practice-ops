@@ -9,6 +9,7 @@ import { botVerifier, honeypotCheck, HONEYPOT_FIELD } from '../integrations/turn
 import { has, withTx, type Ctx } from '../platform/context';
 import { invalid, OpsError } from '../platform/errors';
 import { systemCtx } from '../platform/jobs';
+import { notify } from '../platform/collab/notifications';
 import * as ledger from '../platform/ledger';
 import { OBJECTS } from '../platform/objects';
 import * as rec from '../platform/records';
@@ -251,7 +252,7 @@ export async function formSubmittedSignal(ctx: Ctx, form: Row, submissionId: str
   });
 }
 
-/** After an Accepted or Confirmed submission: the form's list and sequence (sequence sends still pass the gate). Never throws. */
+/** After an Accepted or Confirmed submission: the form's list, sequence and notifications (sequence sends still pass the gate). Never throws. */
 export async function applyFormActions(ctx: Ctx, form: Row, contactId: string): Promise<void> {
   if (typeof form.ListId === 'string' && form.ListId) {
     try { await addToList(ctx, form.ListId, [contactId], 'Form'); } catch (e) { console.error('[submit] list add failed', (e as Error).message); }
@@ -262,6 +263,16 @@ export async function applyFormActions(ctx: Ctx, form: Row, contactId: string): 
       const [seq] = await rows<{ kind: string }>(ctx.db, sql`select "kind" from "sequence" where "id" = ${form.SequenceId}`);
       if (seq && seq.kind !== 'Marketing') await enroll(ctx, { sequenceId: form.SequenceId, contactIds: [contactId], now: ctx.now });
     } catch (e) { console.error('[submit] enroll failed', (e as Error).message); }
+  }
+  // The form's "notify" users get an in-app notice that opens the contact. Only active users; a removed user is skipped.
+  const notifyIds = Array.isArray(form.NotifyUserIds) ? [...new Set(form.NotifyUserIds.filter((x): x is string => typeof x === 'string' && !!x))].slice(0, 25) : [];
+  if (notifyIds.length) {
+    try {
+      const users = await rows<{ id: string }>(ctx.db, sql`select "id" from "app_user" where "id" in (${sql.join(notifyIds.map((x) => sql`${x}`), sql`, `)}) and "is_active" and not "is_deleted"`);
+      for (const u of users) {
+        await notify(ctx, u.id, { kind: 'System', title: `New submission: ${String(form.Name ?? 'form')}`.slice(0, 200), targetType: 'Contact', targetId: contactId });
+      }
+    } catch (e) { console.error('[submit] notify failed', (e as Error).message); }
   }
 }
 

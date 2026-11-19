@@ -204,6 +204,9 @@ describe('mergeForRecipient', () => {
     expect(m.headers['List-Unsubscribe']).toMatch(/^<https:\/\/ops\.example\.test\/p\/mkt\/u\/.+>$/);
     expect(m.headers['List-Unsubscribe-Post']).toBe('List-Unsubscribe=One-Click');
     expect(m.tags).toEqual({ send_id: SEND });
+    // The open pixel is the last thing in marketing mail and carries this send's token.
+    const pixel = /<img src="https:\/\/ops\.example\.test\/p\/mkt\/o\/([^"]+)" width="1" height="1"/.exec(m.html!)![1]!;
+    expect(readToken('mkt.open', pixel)).toEqual({ sendId: SEND });
   });
 
   it('applies variant subject and from-name overrides', async () => {
@@ -237,10 +240,11 @@ describe('mergeForRecipient', () => {
     }
   });
 
-  it('adds no List-Unsubscribe headers to operational mail', async () => {
+  it('adds no List-Unsubscribe headers and no open pixel to operational mail', async () => {
     const m = await mergeForRecipient(w.owner, { version, send: send({ Class: 'Operational', Origin: 'Operational' }), contact, sender: marketer });
     expect(m.headers['List-Unsubscribe']).toBeUndefined();
     expect(m.headers['List-Unsubscribe-Post']).toBeUndefined();
+    expect(m.html ?? '').not.toContain('/p/mkt/o/');
   });
 
   it('sends Gmail mail from the connection address', async () => {

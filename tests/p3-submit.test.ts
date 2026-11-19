@@ -482,6 +482,18 @@ describe('form actions, signal and timeline', () => {
     expect(await rows(ctx.db, sql`select 1 from "automation_run" where "automation_id" = ${journey.Id} and "contact_id" = ${cid}`)).toHaveLength(1);
   });
 
+  it("notifies the form's chosen users of an accepted submission, in the app, pointing at the contact", async () => {
+    const [owner] = await rows<{ id: string }>(ctx.db, sql`select "id" from "app_user" where "id" = ${ctx.actor.userId}`);
+    const form = await liveForm({ NotifyUserIds: [owner!.id, 'usr_missing'] });
+    await submitForm(ctx.db, browser(form, { email: addr(), first: 'Note', last: 'Ify', consent: true }));
+    const [s] = await subs(form.Id as string);
+    const notes = await rows<{ user_id: string; target_id: string; title: string }>(ctx.db,
+      sql`select "user_id", "target_id", "title" from "notification" where "target_type" = 'Contact' and "target_id" = ${s!.contact_id as string}`);
+    expect(notes).toHaveLength(1);
+    expect(notes[0]).toMatchObject({ user_id: owner!.id, target_id: s!.contact_id });
+    expect(notes[0]!.title).toContain(String(form.Name));
+  });
+
   it('the contact timeline shows the form with UTM source, medium, campaign, page, referrer and consent', async () => {
     const form = await liveForm();
     const email = addr();

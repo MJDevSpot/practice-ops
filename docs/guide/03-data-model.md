@@ -113,7 +113,7 @@ An Id is a three-letter prefix, an underscore and 26 characters: `prj_01JD3K...`
 
 Some objects also have a human-readable **auto number** drawn from a sequence: `CTR-0001` (contract), `PRJ-0001` (project), `T-0001` (task), `TE-000001` (time entry), `C-0001` (card), `Q-0001` (quote).
 
-One caveat: two objects share the prefix `dsh` (`DealStageHistory` and `Dashboard`). Ids are still unique because the body is random, but a prefix alone does not identify the object for those two. The helper that maps a prefix back to an object (`objectForId`) is not called anywhere in `src`.
+Each object has its own prefix. Dashboards created before the prefix was made unique carry `dsh`, the same prefix as deal stage history; new ones carry `dbd`. Ids are unique either way because the body is random.
 
 ### Soft delete
 
@@ -2536,7 +2536,7 @@ A saved report. Prefix `rpt`. Read `reports.view`, write `reports.edit`; service
 
 ### Dashboard
 
-A page of report tiles. Prefix `dsh`. Same permissions and sharing as ReportDefinition.
+A page of report tiles. Prefix `dbd` (`dsh` on dashboards created before the prefix was made unique). Same permissions and sharing as ReportDefinition.
 
 | Field | Type | Flags | Meaning |
 | --- | --- | --- | --- |
@@ -2606,7 +2606,7 @@ In code. Objects are declared in the registry files, and `src/db/ddl.ts` generat
 A registry object is a low-volume record people edit: it has owner, timestamps, soft delete, per-row audit and is written through the record verbs. A ledger object is a high-volume fact: it has only an Id and a created date, no soft delete, no per-row audit, and is written only through `ledger.append`, `ledger.update` and `ledger.upsert`.
 
 **How can I tell what kind of record an Id refers to?**
-By its three-letter prefix: `acc_` is an account, `dea_` a deal, `snd_` a send. The one ambiguity is `dsh_`, which is used by both stage history rows and dashboards.
+By its three-letter prefix: `acc_` is an account, `dea_` a deal, `snd_` a send. The one ambiguity is `dsh_`: it marks stage history rows and also dashboards created before dashboards were given their own prefix, `dbd_`.
 
 **Is anything ever really deleted?**
 Registry records are soft-deleted and can be restored for 30 days. Ledger rows are removed only by an enabled retention policy, by the erase routine, or (for manual campaign members) through `ledger.remove`. The audit log, consent records and suppressions are never deleted.

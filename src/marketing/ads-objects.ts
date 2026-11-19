@@ -90,7 +90,7 @@ export const P5_OBJECTS: ObjectDef[] = [
     },
   }),
   defineObject({
-    name: 'Dashboard', prefix: 'dsh', label: 'Dashboard', plural: 'Dashboards', group: 'Reports',
+    name: 'Dashboard', prefix: 'dbd', label: 'Dashboard', plural: 'Dashboards', group: 'Reports',
     read: 'reports.view', write: 'reports.edit', genericWrite: false,
     ownerScope: { field: 'OwnerId', sharedField: 'Shared' }, // SR-16
     fields: {

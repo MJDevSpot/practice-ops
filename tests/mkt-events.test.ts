@@ -385,6 +385,18 @@ describe('own open and click routes', () => {
     expect((await bct((await sendRow(s.id)).broadcast_id)).opened).toBe(1);
   });
 
+  it('a human open moves the campaign member to Engaged; a machine open does not', async () => {
+    const camp = (await create(w.owner, 'Campaign', { Name: uniq('Camp') }, { system: true })).Id as string;
+    const bc = (await create(w.owner, 'Broadcast', { Name: uniq('Broadcast'), EmailId: emailId, EmailVersionId: versionId, CampaignId: camp }, { system: true })).Id as string;
+    const status = async (contactId: string) => (await rows<{ status: string }>(db(), sql`select "status" from "campaign_member" where "campaign_id" = ${camp} and "contact_id" = ${contactId}`))[0]?.status;
+    const machine = await sent({ status: 'Sent', deliveredAt: '2026-11-12T10:00:00.000Z', broadcastId: bc });
+    await oRoute(openGet)(req(`/p/mkt/o/${openToken(machine.id)}`, { ua: 'Mozilla/5.0', ip: '17.58.101.12' }));
+    expect(await status(machine.contactId)).toBeUndefined();
+    const human = await sent({ status: 'Sent', deliveredAt: '2026-11-12T10:00:00.000Z', broadcastId: bc });
+    await oRoute(openGet)(req(`/p/mkt/o/${openToken(human.id)}`));
+    expect(await status(human.contactId)).toBe('Engaged');
+  });
+
   it('open pixel: an Apple machine open is flagged and excluded from engagement; a bad token still gets the GIF', async () => {
     const s = await sent({ status: 'Sent', deliveredAt: '2026-11-12T10:00:00.000Z' });
     const res = await oRoute(openGet)(req(`/p/mkt/o/${openToken(s.id)}`, { ua: 'Mozilla/5.0', ip: '17.58.101.12' }));

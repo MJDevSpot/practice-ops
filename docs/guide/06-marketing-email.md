@@ -663,7 +663,7 @@ Flagged events are stored but excluded from engagement, reports, A/B winners and
 
 Clicks are tracked by the system's own redirect (next section). SES's own open and click tracking is treated as off: SES-sourced Open and Click events are recorded but change nothing.
 
-For opens, the public pixel route `/p/mkt/o/<token>` exists and records an Opened event, and `openToken` exists in `src/marketing/tokens.ts`. However, no code calls `openToken`, and neither the renderer nor the merge inserts a tracking pixel into outgoing email. As the code stands, **opens are not recorded for sent mail**, so open counts will read zero and "engaged" in practice means clicked or replied. Treat any open figure with that in mind until a pixel is added.
+Opens are tracked by the system's own pixel. When a marketing email is merged for a recipient, `src/marketing/merge.ts` adds a 1x1 image as the last thing in the body, pointing at `/p/mkt/o/<token>` with a signed token for that send; the route records an Opened event. Operational mail and one-to-one sales mail carry no pixel. Mail clients that fetch images on the recipient's behalf (Apple Mail Privacy Protection) and link scanners are flagged as machine opens and do not count as engagement, so an open figure is a lower bound on people who saw the email, and clicks remain the stronger signal.
 
 ### Replies
 
@@ -879,7 +879,7 @@ A Campaign has a status (Planned, Active, Completed, Cancelled), a goal, a goal 
 
 **Assets.** Six kinds can be tied to a campaign with `attachAsset`: emails, broadcasts, journeys, forms, tracked links and sales sequences. A broadcast that is sending or sent keeps its campaign.
 
-**Members.** A CampaignMember records one contact's furthest status, and statuses only move forward: Targeted, Sent, Engaged, Responded, Converted. Members are created automatically (Targeted when a broadcast queues a send to them, Sent when it is delivered to the provider, Responded on a form fill) or added by hand. No code path found sets Engaged or Converted today, so those two statuses exist in the model but are not reached automatically. Adding by hand takes contacts, a list or a segment, up to 2,000 at once; a larger add is refused whole. Adding someone is not consent and sends nothing. Only a member added by hand who is still Targeted can be removed.
+**Members.** A CampaignMember records one contact's furthest status, and statuses only move forward: Targeted, Sent, Engaged, Responded, Converted. Members are created automatically (Targeted when a broadcast queues a send to them, Sent when it is delivered to the provider, Responded on a form fill) or added by hand. A member moves to Engaged when the person opens, clicks or replies to mail sent under the campaign (machine opens do not count), and to Converted when a deal they are on is won and the campaign touched them inside the deal's attribution window. Adding by hand takes contacts, a list or a segment, up to 2,000 at once; a larger add is refused whole. Adding someone is not consent and sends nothing. Only a member added by hand who is still Targeted can be removed.
 
 ### The calendar
 
@@ -1017,7 +1017,7 @@ Each send is marked Sending before the provider is called. If the outcome is unk
 Its current version has at least one error-level check result. The common ones are a blank postal address in the brand kit, a broken link, a merge token without a fallback, or an empty subject. Fix it and save a new version.
 
 **Are opens tracked?**
-The open pixel route exists, but the current code does not insert a pixel into outgoing email, so opens are not recorded for sent mail. Clicks and replies are tracked. Reports, the unengaged rule and A/B winners therefore rest on clicks (and replies), not opens.
+Yes, for marketing email: each one carries the system's own open pixel. Opens fetched by a mail client on the recipient's behalf or by a scanner are flagged and left out of engagement. Operational and one-to-one sales mail are not open-tracked. Clicks and replies are tracked for all of them.
 
 **How are bot clicks kept out of the numbers?**
 Events are flagged when they come from a known scanner, use a HEAD request, or happen within seconds of delivery. Flagged events are stored but excluded from reports, engagement, segment rules and A/B winners.

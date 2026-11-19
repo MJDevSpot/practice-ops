@@ -8,6 +8,7 @@ import { enqueue, register, systemCtx } from '../platform/jobs';
 import * as ledger from '../platform/ledger';
 import { query, registerWriteListener } from '../platform/records';
 import type { AttributionModel } from './ads-types';
+import { noteCampaignActivity } from './campaigns';
 import { attributionSettingsRow } from './setup';
 
 type Moment = 'Created' | 'Won';
@@ -138,6 +139,17 @@ async function computeBatch(ctx: Ctx, deals: DealInfo[], s: Settings, only?: Mom
     }
     await clearResults(tx, ids, only);
     await ledger.append(tx, 'AttributionResult', out);
+    // A won deal converts its contacts in every campaign that touched them inside the deal's window.
+    const converted = new Map<string, Set<string>>();
+    for (const win of windows) {
+      if (win.moment !== 'Won') continue;
+      for (const c of contactsOf.get(win.deal)!) {
+        for (const t of byContact.get(c) ?? []) {
+          if (t.campaign_id && t.ms >= win.from && t.ms <= win.to) (converted.get(t.campaign_id) ?? converted.set(t.campaign_id, new Set()).get(t.campaign_id)!).add(c);
+        }
+      }
+    }
+    for (const [campaignId, contactIds] of converted) await noteCampaignActivity(tx, { campaignId, contactIds: [...contactIds], status: 'Converted' });
     return out.length;
   });
 }

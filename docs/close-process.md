@@ -20,7 +20,7 @@ Three ideas carry most of the weight:
 ## What Example Co closes, and what it does not
 
 Example Co is a services firm whose only books are Mercury (the bank record) and Practice Ops (earned revenue, time, cost and
-margin by project). There is no general ledger, so the generic checklist is cut down to what exists here.
+margin by project). Practice Ops keeps no general ledger of its own (the ledger of record is Mercury Books, described below), so the generic checklist is cut down to what exists here.
 
 | Generic close step | At Example Co |
 | --- | --- |

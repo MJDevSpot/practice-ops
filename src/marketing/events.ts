@@ -10,6 +10,7 @@ import { register, schedule, systemCtx } from '../platform/jobs';
 import * as ledger from '../platform/ledger';
 import { OBJECTS } from '../platform/objects';
 import { loadRaw } from '../platform/records';
+import { campaignOfSend, noteCampaignActivity } from './campaigns';
 import { noteEngagement, noteSoftBounce, suppress } from './consent';
 import { utmFor, withUtm } from './merge';
 import { readToken } from './tokens';
@@ -112,6 +113,13 @@ function boundedDetail(d: Record<string, unknown> | null | undefined): Record<st
   return Buffer.byteLength(JSON.stringify(out)) < DETAIL_MAX ? out : null;
 }
 
+/** A person opened, clicked or replied: their campaign member moves to Engaged (never backwards). */
+async function engagedInCampaign(tx: Ctx, send: SendRaw): Promise<void> {
+  if (!send.contact_id) return;
+  const campaignId = await campaignOfSend(tx, send.id);
+  if (campaignId) await noteCampaignActivity(tx, { campaignId, contactIds: [send.contact_id], status: 'Engaged', source: 'Send' });
+}
+
 /**
  * Appends the event and, only when it was new, runs its side effects in the same transaction (caller's tx).
  * Returns true when recorded, false for a duplicate ProviderEventId.
@@ -152,12 +160,12 @@ async function applyEvent(tx: Ctx, ev: EventInput, send: SendRaw, extra: { provi
       if (ev.Source !== 'Own' || !human) break;
       const first = ev.Type === 'Opened' ? 'FirstOpenAt' : 'FirstClickAt';
       if ((ev.Type === 'Opened' ? send.first_open_at : send.first_click_at) == null) { patch[first] = ev.OccurredAt; bump.push(ev.Type); }
-      if (marketing && send.contact_id) await noteEngagement(tx, [send.contact_id], 'engaged', at);
+      if (marketing && send.contact_id) { await noteEngagement(tx, [send.contact_id], 'engaged', at); await engagedInCampaign(tx, send); }
       break;
     }
     case 'Replied':
       if (send.replied_at == null) patch.RepliedAt = ev.OccurredAt;
-      if (marketing && send.contact_id) await noteEngagement(tx, [send.contact_id], 'engaged', at);
+      if (marketing && send.contact_id) { await noteEngagement(tx, [send.contact_id], 'engaged', at); await engagedInCampaign(tx, send); }
       break;
     case 'Unsubscribed': {
       const [n] = await rows<{ n: number }>(tx.db, sql`select count(*)::int as "n" from "message_event" where "send_id" = ${send.id} and "type" = 'Unsubscribed'`);

@@ -15,7 +15,7 @@ import { renderDocument } from './render';
 import { brandKitRow } from './setup';
 import { customFieldsFor } from '../platform/custom-fields';
 import { mergeDefaults, NO_TOKEN_KINDS, OWNER_FIELDS, TOKEN_ROOTS, withDefaults } from './tokens-catalog';
-import { clickToken, linksBase, unsubscribeToken } from './tokens';
+import { clickToken, linksBase, openToken, unsubscribeToken } from './tokens';
 import type { BlockDocument, OutboundMessage } from './types';
 
 /** The only Liquid roots a template can read. */
@@ -561,6 +561,13 @@ async function fromAddress(ctx: Ctx, send: Row, email: Row | null, sender: Row, 
   return { from: `${name} <${address(s.localPart)}>`, ...(reply ? { replyTo: reply } : {}) };
 }
 
+/** The open pixel, as the last thing in the body. Marketing mail only: one-to-one sales mail and operational mail carry none. */
+function withOpenPixel(html: string, sendId: string, base: string): string {
+  const img = `<img src="${base}/p/mkt/o/${openToken(sendId)}" width="1" height="1" alt="" style="display:block;border:0;width:1px;height:1px">`;
+  const i = html.search(/<\/body\s*>/i);
+  return i >= 0 ? `${html.slice(0, i)}${img}${html.slice(i)}` : `${html}${img}`;
+}
+
 function withPreheader(html: string, preview: string): string {
   if (!preview) return html;
   const div = `<div style="display:none;max-height:0;max-width:0;overflow:hidden;opacity:0;mso-hide:all">${escapeHtml(preview)}</div>`;
@@ -657,6 +664,7 @@ async function merge(ctx: Ctx, input: MergeInput, batch: MergeBatch | null): Pro
       ? rewriteWith(String(htmlSrc), sendId, base, (u) => stored.indexOf(u))
       : rewriteLinks(String(htmlSrc), sendId, base, {});
     html = withPreheader(await renderWith(HTML, fill(src), scope), oneLine(await renderWith(PLAIN, fill(previewSrc), scope)));
+    if (send.Class === 'Marketing') html = withOpenPixel(html, sendId, base);
   }
   const subject = oneLine(await renderWith(PLAIN, fill(subjectSrc), scope));
   const text = await renderWith(PLAIN, fill(textSrc ?? undefined), scope);
