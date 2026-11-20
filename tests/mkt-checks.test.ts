@@ -222,7 +222,7 @@ describe('previewAs', () => {
     const desktop = await previewAs(ctx, { emailId, contactId: c.Id as string, mode: 'desktop' });
     const mobile = await previewAs(ctx, { emailId, contactId: c.Id as string, mode: 'mobile' });
     expect(mobile.html).toBe(desktop.html);
-    for (const r of [desktop, mobile]) expect(r.html).not.toMatch(/\/p\/mkt\/[cu]\//);
+    for (const r of [desktop, mobile]) expect(r.html).not.toMatch(/\/p\/mkt\/[cuo]\//);
     expect(desktop.html).toContain('href="https://example.com/a"');
     expect(desktop.html).toContain('#preview-unsubscribe');
     expect(mobile.width).toBe(375);

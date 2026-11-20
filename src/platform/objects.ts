@@ -25,14 +25,20 @@ const defs: ObjectDef[] = [
   // ── Core ────────────────────────────────────────────────────────────────
   defineObject({
     name: 'Account', prefix: 'acc', label: 'Account', plural: 'Accounts', group: 'Core',
-    read: 'crm.view', write: 'crm.manage', uniques: [['Name'], ['ImportKey']],
+    read: 'crm.view', write: 'crm.manage', verbs: { create: 'crm.createAccounts', edit: 'crm.editAccounts' }, uniques: [['Name'], ['ImportKey']],
     customFields: true, searchable: ['Name', 'Website', 'Domain', 'Description'],
     fields: {
       Type: f.pick(['Client', 'Prospect', 'Partner', 'Internal'], { default: 'Client' }),
       Status: f.pick(['Active', 'Inactive'], { default: 'Active' }),
       Industry: f.pick(),
       Website: f.url(), Phone: f.phone(),
-      BillingStreet: f.text(), BillingCity: f.text(), BillingState: f.text(), BillingPostalCode: f.text(), BillingCountry: f.text(),
+      BillingStreet: f.text({ label: 'Billing street' }), BillingCity: f.text({ label: 'Billing city' }), BillingState: f.text({ label: 'Billing state' }), BillingPostalCode: f.text({ label: 'Billing postal code' }), BillingCountry: f.text({ label: 'Billing country' }),
+      ShippingStreet: f.text({ label: 'Shipping street' }), ShippingCity: f.text({ label: 'Shipping city' }), ShippingState: f.text({ label: 'Shipping state' }), ShippingPostalCode: f.text({ label: 'Shipping postal code' }), ShippingCountry: f.text({ label: 'Shipping country' }),
+      AccountNumber: f.text({ label: 'Account number' }), Site: f.text({ help: 'Which location of the company this is, such as Headquarters.' }),
+      AnnualRevenue: f.money({ label: 'Annual revenue', help: 'Estimated yearly revenue of the company.' }),
+      NumberOfEmployees: f.int({ label: 'Employees' }),
+      Rating: f.pick(['Hot', 'Warm', 'Cold']), Ownership: f.pick(['Public', 'Private', 'Subsidiary', 'Other']),
+      AccountSource: f.pick(['Referral', 'Website', 'Event', 'Outbound', 'Partner', 'LinkedIn', 'Other'], { label: 'Account source' }),
       ParentId: f.ref('Account', { label: 'Parent account' }),
       ReferredByContactId: f.ref('Contact', { label: 'Referred by' }),
       Description: f.long(),
@@ -42,17 +48,21 @@ const defs: ObjectDef[] = [
   }),
   defineObject({
     name: 'Contact', prefix: 'con', label: 'Contact', plural: 'Contacts', group: 'Core',
-    read: 'crm.view', write: 'crm.manage', uniques: [['ImportKey']],
+    read: 'crm.view', write: 'crm.manage', verbs: { create: 'crm.createContacts', edit: 'crm.editContacts' }, uniques: [['ImportKey']],
     customFields: true, searchable: ['Name', 'Email', 'Title', 'Description'],
     fields: {
-      AccountId: f.ref('Account'), FirstName: f.text(), LastName: f.text(req),
-      Title: f.text(), Department: f.text(), Email: f.email(), Phone: f.phone(), MobilePhone: f.phone(),
+      AccountId: f.ref('Account', { label: 'Company' }), FirstName: f.text(), LastName: f.text(req),
+      Title: f.text(), Department: f.text(), Email: f.email(), Phone: f.phone(), MobilePhone: f.phone({ label: 'Mobile' }),
       PreferredContactMethod: f.pick(['Email', 'Phone', 'Text']), Description: f.long(),
-      LifecycleStage: f.pick(LIFECYCLE_STAGES, { default: 'Lead' }), Source: f.pick(), TimeZone: f.text(), LinkedInUrl: f.url(),
+      Salutation: f.pick(['Mr.', 'Ms.', 'Mrs.', 'Mx.', 'Dr.', 'Prof.']), ReportsToId: f.ref('Contact', { label: 'Reports to' }),
+      MailingStreet: f.text({ label: 'Mailing street' }), MailingCity: f.text({ label: 'Mailing city' }), MailingState: f.text({ label: 'Mailing state' }), MailingPostalCode: f.text({ label: 'Mailing postal code' }), MailingCountry: f.text({ label: 'Mailing country' }),
+      Birthdate: f.date(), AssistantName: f.text({ label: 'Assistant' }), AssistantPhone: f.phone({ label: 'Assistant phone' }),
+      DoNotCall: f.bool({ default: false, label: 'Do not call' }),
+      LifecycleStage: f.pick(LIFECYCLE_STAGES, { default: 'Lead', label: 'Lifecycle stage' }), Source: f.pick(), TimeZone: f.text(), LinkedInUrl: f.url(),
       ImportKey: f.text(), MergedIntoId: f.ref('Contact', { computed: true, label: 'Merged into' }),
       ReferredByContactId: f.ref('Contact', { label: 'Referred by' }),
       SendsSinceEngagement: f.int({ computed: true, default: 0, help: 'Delivered marketing sends since the last human open or click.' }),
-      LastEngagedAt: f.datetime({ computed: true }),
+      LastEngagedAt: f.datetime({ computed: true, label: 'Last engaged' }),
       FitScore: f.int({ computed: true, help: 'Fit points in the default scoring model.' }),
       EngagementScore: f.int({ computed: true, help: 'Engagement points in the default scoring model.' }),
       ScoreLabel: f.text({ computed: true, help: 'Label from the default scoring model thresholds.' }),
@@ -77,7 +87,7 @@ const defs: ObjectDef[] = [
   // ── Commercial ──────────────────────────────────────────────────────────
   defineObject({
     name: 'Contract', prefix: 'ctr', label: 'Contract', plural: 'Contracts', group: 'Commercial',
-    read: 'contracts.view', write: 'contracts.manage', autoNumber: { field: 'ContractNumber', prefix: 'CTR-', pad: 4 },
+    read: 'contracts.view', write: 'contracts.manage', verbs: { create: 'contracts.create', edit: 'contracts.edit' }, autoNumber: { field: 'ContractNumber', prefix: 'CTR-', pad: 4 },
     searchable: ['Name', 'ContractNumber', 'Description'],
     fields: {
       ContractNumber: f.text({ computed: true }), AccountId: f.ref('Account', req),
@@ -107,7 +117,7 @@ const defs: ObjectDef[] = [
   // ── Delivery ────────────────────────────────────────────────────────────
   defineObject({
     name: 'Project', prefix: 'prj', label: 'Project', plural: 'Projects', group: 'Delivery',
-    read: 'projects.view', write: 'projects.manage', projectField: 'Id', uniques: [['ContractId']],
+    read: 'projects.view', write: 'projects.manage', verbs: { create: 'projects.createProjects', edit: 'projects.editProjects' }, projectField: 'Id', uniques: [['ContractId']],
     autoNumber: { field: 'ProjectNumber', prefix: 'PRJ-', pad: 4 }, searchable: ['Name', 'ProjectNumber', 'Description'],
     fields: {
       ProjectNumber: f.text({ computed: true }), ContractId: f.ref('Contract', { ...req, immutable: true }),
@@ -131,7 +141,7 @@ const defs: ObjectDef[] = [
   }),
   defineObject({
     name: 'ProjectTask', prefix: 'tsk', label: 'Task', plural: 'Tasks', group: 'Delivery',
-    read: 'projects.view', write: 'projects.manage', projectField: 'ProjectId',
+    read: 'projects.view', write: 'projects.manage', verbs: { create: 'projects.createTasks', edit: 'projects.editTasks' }, projectField: 'ProjectId',
     autoNumber: { field: 'TaskNumber', prefix: 'T-', pad: 4 }, searchable: ['Name', 'TaskNumber', 'Description'],
     fields: {
       TaskNumber: f.text({ computed: true }), ProjectId: f.ref('Project', { ...req, immutable: true }),
@@ -193,7 +203,7 @@ const defs: ObjectDef[] = [
   }),
   defineObject({
     name: 'ProjectExpense', prefix: 'exp', label: 'Expense', plural: 'Expenses', group: 'Delivery',
-    read: 'projects.view', write: 'money.manageExpenses', projectField: 'ProjectId',
+    read: 'projects.view', write: 'money.manageExpenses', verbs: { create: 'money.createExpenses', edit: 'money.editExpenses' }, projectField: 'ProjectId',
     fields: {
       ProjectId: f.ref('Project', req), UserId: f.ref('User', req), ExpenseDate: f.date(req),
       Amount: f.money({ ...req, ...cost }), Category: f.pick(), Vendor: f.text(), Description: f.text(),

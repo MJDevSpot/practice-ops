@@ -250,7 +250,7 @@ describe('resolveImportKey', () => {
 // ── Merge ─────────────────────────────────────────────────────────────────────────────────────────
 /** Every registry Lookup to Contact or Account the merge must move. A new one fails this list until merge handles it. */
 const EXPECTED_LOOKUPS: Record<string, string[]> = {
-  Contact: ['Account.ReferredByContactId', 'AccountContactRelation.ContactId', 'Contact.MergedIntoId', 'Contact.ReferredByContactId', 'Contract.CustomerSignedById', 'Deal.PrimaryContactId', 'DealContact.ContactId', 'PortalAccess.ContactId'],
+  Contact: ['Account.ReferredByContactId', 'AccountContactRelation.ContactId', 'Contact.MergedIntoId', 'Contact.ReferredByContactId', 'Contact.ReportsToId', 'Contract.CustomerSignedById', 'Deal.PrimaryContactId', 'DealContact.ContactId', 'PortalAccess.ContactId'],
   Account: ['Account.MergedIntoId', 'Account.ParentId', 'AccountContactRelation.AccountId', 'Contact.AccountId', 'Contract.AccountId', 'Deal.AccountId', 'MercuryCustomer.AccountId', 'Project.AccountId'],
 };
 const EXPECTED_TARGET_PAIRS: Record<string, string[]> = {

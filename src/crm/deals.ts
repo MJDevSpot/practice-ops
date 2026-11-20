@@ -71,6 +71,7 @@ registerHooks('Deal', {
       next.StageEnteredAt = ctx.now.toISOString();
       next.ClosedDate = group === 'Open' ? null : today(ctx);
     }
+    next.ExpectedRevenue = typeof next.Amount === 'number' && typeof next.Probability === 'number' ? Math.round((next.Amount * next.Probability) / 100) : null;
     if (group === 'Won') next.ForecastCategory = 'Closed';
     else if (group === 'Lost') next.ForecastCategory = 'Omitted';
     else {

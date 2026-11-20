@@ -196,6 +196,14 @@ A company: a client, prospect, partner or the firm itself. Prefix `acc`. Read `c
 | Website | Url | | |
 | Phone | Phone | | |
 | BillingStreet, BillingCity, BillingState, BillingPostalCode, BillingCountry | Text | | Billing address |
+| ShippingStreet, ShippingCity, ShippingState, ShippingPostalCode, ShippingCountry | Text | | Shipping address |
+| AccountNumber | Text | | The firm's own number for the account |
+| Site | Text | | Which location of the company this is, such as Headquarters |
+| AnnualRevenue | Currency | | Estimated yearly revenue of the company |
+| NumberOfEmployees | Integer | | |
+| Rating | Picklist | | Hot, Warm, Cold |
+| Ownership | Picklist | | Public, Private, Subsidiary, Other |
+| AccountSource | Picklist | | Referral, Website, Event, Outbound, Partner, LinkedIn, Other |
 | ParentId | Lookup(Account) | | Parent account |
 | ReferredByContactId | Lookup(Contact) | | The contact who referred this company |
 | Description | LongText | | |
@@ -220,6 +228,12 @@ A person. There is no separate lead object: a contact's place in the funnel is i
 | Phone, MobilePhone | Phone | | |
 | PreferredContactMethod | Picklist | | Email, Phone, Text |
 | Description | LongText | | |
+| Salutation | Picklist | | Mr., Ms., Mrs., Mx., Dr., Prof. |
+| ReportsToId | Lookup(Contact) | | The person's manager |
+| MailingStreet, MailingCity, MailingState, MailingPostalCode, MailingCountry | Text | | Mailing address |
+| Birthdate | Date | | |
+| AssistantName, AssistantPhone | Text, Phone | | |
+| DoNotCall | Boolean | | Default false. A note for people; nothing in the system places calls. |
 | LifecycleStage | Picklist | | Subscriber, Lead (default), Qualified, Opportunity, Customer, Former customer |
 | Source | Picklist | | Values held as `PicklistValue` rows |
 | TimeZone | Text | | |
@@ -1188,6 +1202,9 @@ A sales opportunity. Prefix `dea`. Read `crm.view`, write `crm.manageDeals`. Own
 | Source, LostReason | Picklist | | Values held as `PicklistValue` rows |
 | NextStep | Text | | |
 | Description | LongText | | |
+| Type | Picklist | | New business, Existing business, Renewal |
+| PrimaryCampaignId | Lookup(Campaign) | | The campaign the deal came from |
+| ExpectedRevenue | Currency | C, perm: `money.viewRevenue` | Amount times probability, recomputed on every save |
 | ConvertedContractId | Lookup(Contract) | C | The contract created from this deal |
 | ImportKey | Text | | Unique among live deals |
 | Custom | Json | | Custom field values |
@@ -2596,6 +2613,7 @@ The migrations in apply order:
 | 37 | `0180_p8_4_index_form_submission_person` | Indexes on form submissions by contact and by visitor, for the erase search. |
 | 38 | `0180_p8_5_send_autoanalyze` | Makes Postgres refresh statistics on the send table sooner; skipped by an engine that does not support the setting. |
 | 39 | `0180_p8_6_index_send_mailbox` | A partial index on sends by mailbox, for the mailbox cap reads. |
+| 40 | `0190_crm_standard_fields` | Standard CRM fields: shipping address, account number, site, annual revenue, employees, rating, ownership and source on accounts; salutation, reports-to, mailing address, birthdate, assistant and do-not-call on contacts; type, primary campaign and expected revenue on deals. Fills expected revenue for existing deals. |
 
 ## Questions people ask
 

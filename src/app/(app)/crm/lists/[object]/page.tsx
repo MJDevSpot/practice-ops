@@ -56,6 +56,25 @@ export default async function ListPage({ params, searchParams }: { params: Promi
     error = `${e.message}${e.hint ? ` ${e.hint}` : ''}`;
   }
 
+  // Lookup columns show the name of the record they point at, not its Id. A record the person may not read keeps its Id.
+  const refOf = new Map(desc.fields.filter((f) => f.type === 'Lookup' && f.referenceTo).map((f) => [f.name, f.referenceTo as string]));
+  const wanted = new Map<string, Set<string>>();
+  for (const c of columns) {
+    const ref = refOf.get(c);
+    if (!ref) continue;
+    for (const r of rows) if (typeof r[c] === 'string' && r[c]) (wanted.get(ref) ?? wanted.set(ref, new Set()).get(ref)!).add(r[c] as string);
+  }
+  const names = new Map<string, string>();
+  await Promise.all([...wanted].map(async ([ref, ids]) => {
+    try {
+      const found = await records.query(ctx, ref, { fields: ['Name'], where: [{ field: 'Id', op: 'in', value: [...ids] }], limit: 200 });
+      for (const n of found.records) if (typeof n.Name === 'string' && n.Name) names.set(n.Id as string, n.Name);
+    } catch (e) {
+      if (!(e instanceof OpsError)) throw e;
+    }
+  }));
+  if (names.size) rows = rows.map((r) => Object.fromEntries(Object.entries(r).map(([k, v]) => [k, refOf.has(k) && typeof v === 'string' ? names.get(v) ?? v : v])));
+
   return (
     <>
       <PageHeader eyebrow="CRM" title={desc.plural} actions={object === 'Contact' ? <NewContactButton ctx={ctx} /> : undefined} lead={view ? `Saved view: ${String(view.Name)}` : 'Every record you can see. Filter, then save the result as a view.'} />

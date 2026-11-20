@@ -58,7 +58,7 @@ export default async function ContactPage({ params, searchParams }: { params: Pr
       <PageHeader eyebrow={[c.Title, account?.Name].filter(Boolean).join(' · ') || 'Contact'} title={String(c.Name)} lead={[c.Email, c.Phone ?? c.MobilePhone].filter(Boolean).join(' · ') || undefined}
         actions={<>
           {c.LifecycleStage ? <StatusBadge status={String(c.LifecycleStage)} /> : null}
-          {manage && <RecordForm kind="update" object="Contact" id={id} title="Edit contact" trigger="Edit" variant="secondary" fields={[
+          {records.canWrite(ctx, 'Contact', 'edit') && <RecordForm kind="update" object="Contact" id={id} title="Edit contact" trigger="Edit" variant="secondary" fields={[
             { name: 'FirstName', label: 'First name', default: c.FirstName ?? undefined, half: true }, { name: 'LastName', label: 'Last name', required: true, default: c.LastName ?? undefined, half: true },
             { name: 'Title', label: 'Title', default: c.Title ?? undefined, half: true }, { name: 'Department', label: 'Department', default: c.Department ?? undefined, half: true },
             { name: 'AccountId', label: 'Company', type: 'select', default: c.AccountId ?? undefined, options: opts(accounts) },
@@ -66,6 +66,13 @@ export default async function ContactPage({ params, searchParams }: { params: Pr
             { name: 'Phone', label: 'Phone', default: c.Phone ?? undefined, half: true }, { name: 'MobilePhone', label: 'Mobile', default: c.MobilePhone ?? undefined, half: true },
             { name: 'PreferredContactMethod', label: 'Prefers', type: 'select', default: c.PreferredContactMethod ?? undefined, options: ['Email', 'Phone', 'Text'].map((v) => ({ value: v, label: v })), half: true },
             { name: 'LifecycleStage', label: 'Lifecycle stage', type: 'select', default: c.LifecycleStage ?? undefined, options: STAGES, half: true },
+            { name: 'Salutation', label: 'Salutation', type: 'select', default: c.Salutation ?? undefined, options: ['Mr.', 'Ms.', 'Mrs.', 'Mx.', 'Dr.', 'Prof.'].map((v) => ({ value: v, label: v })), half: true },
+            { name: 'Birthdate', label: 'Birthdate', type: 'date', default: c.Birthdate ?? undefined, half: true },
+            { name: 'MailingStreet', label: 'Mailing street', default: c.MailingStreet ?? undefined },
+            { name: 'MailingCity', label: 'City', default: c.MailingCity ?? undefined, half: true }, { name: 'MailingState', label: 'State', default: c.MailingState ?? undefined, half: true },
+            { name: 'MailingPostalCode', label: 'Postal code', default: c.MailingPostalCode ?? undefined, half: true }, { name: 'MailingCountry', label: 'Country', default: c.MailingCountry ?? undefined, half: true },
+            { name: 'AssistantName', label: 'Assistant', default: c.AssistantName ?? undefined, half: true }, { name: 'AssistantPhone', label: 'Assistant phone', default: c.AssistantPhone ?? undefined, half: true },
+            { name: 'DoNotCall', label: 'Do not call', type: 'bool', default: String(c.DoNotCall === true) },
             { name: 'LinkedInUrl', label: 'LinkedIn', type: 'url', default: c.LinkedInUrl ?? undefined },
             { name: 'Description', label: 'About', type: 'textarea', default: c.Description ?? undefined },
           ]} />}

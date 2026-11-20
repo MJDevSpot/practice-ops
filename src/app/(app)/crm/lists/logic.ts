@@ -9,9 +9,9 @@ export interface ListState { view: string | null; filters: ListFilter[]; columns
 
 /** Columns shown when a list has no saved view and no column choice. */
 export const DEFAULT_COLUMNS: Record<ListObject, string[]> = {
-  Contact: ['Name', 'Email', 'Title', 'AccountId', 'LifecycleStage'],
-  Account: ['Name', 'Type', 'Industry', 'Status'],
-  Deal: ['Name', 'Amount', 'CloseDate', 'StageId', 'Status'],
+  Contact: ['Name', 'AccountId', 'Title', 'Email', 'Phone', 'MobilePhone', 'OwnerId', 'LifecycleStage', 'LastEngagedAt'],
+  Account: ['Name', 'Type', 'Industry', 'Phone', 'Website', 'BillingCity', 'BillingState', 'OwnerId', 'AnnualRevenue', 'Status'],
+  Deal: ['Name', 'AccountId', 'Amount', 'CloseDate', 'StageId', 'Probability', 'ForecastCategory', 'Type', 'OwnerId', 'NextStep'],
   Activity: ['Name', 'Type', 'Status', 'DueDate'],
   Product: ['Name', 'Code'],
 };

@@ -9,4 +9,6 @@ export const SITE = {
   tagline: 'Contracts, projects, time and the close, in one place.',
   /** First name of the first user when the environment does not give one. */
   ownerFirstName: 'Owner',
+  /** A notice shown above every staff screen, or null for none. */
+  banner: null as string | null,
 } as const;

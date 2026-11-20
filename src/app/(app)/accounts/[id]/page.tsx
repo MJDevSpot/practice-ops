@@ -49,7 +49,7 @@ export default async function AccountPage({ params, searchParams }: { params: Pr
         lead={(place || website) ? <>{place}{place && website && ' · '}{website}</> : undefined}
         actions={<>
           <StatusBadge status={a.Status} />
-          {manage && <RecordForm kind="update" object="Account" id={a.Id} title="Edit account" trigger="Edit" variant="secondary" fields={[
+          {records.canWrite(ctx, 'Account', 'edit') && <RecordForm kind="update" object="Account" id={a.Id} title="Edit account" trigger="Edit" variant="secondary" fields={[
             { name: 'Name', label: 'Company name', required: true, default: a.Name },
             { name: 'Type', label: 'Type', type: 'select', required: true, default: a.Type ?? 'Client', options: ['Client', 'Prospect', 'Partner', 'Internal'].map((v) => ({ value: v, label: v })), half: true },
             { name: 'Status', label: 'Status', type: 'select', required: true, default: a.Status ?? 'Active', options: ['Active', 'Inactive'].map((v) => ({ value: v, label: v })), half: true },
@@ -59,6 +59,16 @@ export default async function AccountPage({ params, searchParams }: { params: Pr
             { name: 'BillingStreet', label: 'Billing street', default: a.BillingStreet ?? undefined },
             { name: 'BillingCity', label: 'City', default: a.BillingCity ?? undefined, half: true }, { name: 'BillingState', label: 'State', default: a.BillingState ?? undefined, half: true },
             { name: 'BillingPostalCode', label: 'Postal code', default: a.BillingPostalCode ?? undefined, half: true }, { name: 'BillingCountry', label: 'Country', default: a.BillingCountry ?? undefined, half: true },
+            { name: 'ShippingStreet', label: 'Shipping street', default: a.ShippingStreet ?? undefined },
+            { name: 'ShippingCity', label: 'City', default: a.ShippingCity ?? undefined, half: true }, { name: 'ShippingState', label: 'State', default: a.ShippingState ?? undefined, half: true },
+            { name: 'ShippingPostalCode', label: 'Postal code', default: a.ShippingPostalCode ?? undefined, half: true }, { name: 'ShippingCountry', label: 'Country', default: a.ShippingCountry ?? undefined, half: true },
+            { name: 'AnnualRevenue', label: 'Annual revenue', type: 'money', default: a.AnnualRevenue != null ? (Number(a.AnnualRevenue) / 100).toFixed(2) : undefined, half: true },
+            { name: 'NumberOfEmployees', label: 'Employees', type: 'number', default: a.NumberOfEmployees != null ? String(a.NumberOfEmployees) : undefined, half: true },
+            { name: 'Rating', label: 'Rating', type: 'select', default: a.Rating ?? undefined, options: ['Hot', 'Warm', 'Cold'].map((v) => ({ value: v, label: v })), half: true },
+            { name: 'Ownership', label: 'Ownership', type: 'select', default: a.Ownership ?? undefined, options: ['Public', 'Private', 'Subsidiary', 'Other'].map((v) => ({ value: v, label: v })), half: true },
+            { name: 'AccountSource', label: 'Account source', type: 'select', default: a.AccountSource ?? undefined, options: ['Referral', 'Website', 'Event', 'Outbound', 'Partner', 'LinkedIn', 'Other'].map((v) => ({ value: v, label: v })), half: true },
+            { name: 'AccountNumber', label: 'Account number', default: a.AccountNumber ?? undefined, half: true },
+            { name: 'Site', label: 'Site', default: a.Site ?? undefined },
             { name: 'Description', label: 'About', type: 'textarea', default: a.Description ?? undefined },
           ]} />}
         </>} />

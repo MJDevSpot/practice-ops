@@ -145,7 +145,7 @@ inside a transaction and then rolls it back, returning exactly what would have c
 ### Permissions and grants
 
 The permission catalog is `src/platform/permissions.ts`. A grant is one permission held by one user at a scope of
-All or Assigned, stored as a `PermissionGrant` row. Grants are per user; presets only apply a starting set. The actor
+All or Assigned, stored as a `PermissionGrant` row. Grants are per user; a permission group grants or removes a standard set of them together (see the operations chapter), and presets apply a starting set. The actor
 is loaded with its grants on each request (`loadActor` in `src/domain/access.ts`), so a revoked permission takes
 effect on the next request.
 

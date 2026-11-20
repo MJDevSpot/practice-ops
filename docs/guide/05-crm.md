@@ -491,6 +491,16 @@ Name similarity uses the Jaro-Winkler measure with a threshold of 0.88, after no
 
 **Query.** Agents and integrations can also query any CRM object directly with the generic `query_records` tool, using the same filter operators, with the same permission and row-scope checks.
 
+**Default columns.** A list with no saved view and no columns chosen shows these (`DEFAULT_COLUMNS` in `src/app/(app)/crm/lists/logic.ts`). Any column can be added or removed, and the choice saved as a view.
+
+| List | Default columns |
+| --- | --- |
+| Companies | Name, Type, Industry, Phone, Website, Billing city, Billing state, Owner, Annual revenue, Status |
+| Contacts | Name, Company, Title, Email, Phone, Mobile, Owner, Lifecycle stage, Last engaged |
+| Deals | Name, Company, Amount, Close date, Stage, Probability, Forecast category, Type, Owner, Next step |
+
+**Standard fields.** Accounts, contacts and deals carry the fields a team moving from Salesforce expects, under the same names where one exists: shipping and mailing addresses, annual revenue, employees, rating, ownership, account source, salutation, reports-to, birthdate, assistant, do-not-call, deal type, primary campaign and expected revenue. The field tables are in the data model chapter. Fax, SIC code, ticker symbol and "other" phone and address are left out; add them as custom fields if a firm needs them. Salesforce's email opt-out has no field here because consent is held per subscription type (see the email chapter).
+
 **Screen and tools.** `/crm/lists/<object>` (`src/app/(app)/crm/lists/`). The list state (view, filters, columns, sort) is kept in the page address, so a list can be bookmarked or shared as a link. MCP tools: `list_views`, `run_view`, `save_view`.
 
 ## Search
@@ -527,7 +537,7 @@ Reports beyond these two are part of marketing reporting (chapter 07).
 
 ## Permissions and record-level scope
 
-Permissions are granted per user. Presets tick a starting set (`src/platform/permissions.ts`).
+Permissions are granted per user, usually by switching the person into the Sales group; creating and editing accounts, contacts and deals are separate switches inside it (see "Users, permissions and grants" in the operations chapter). Presets tick a starting set (`src/platform/permissions.ts`).
 
 | Permission | Allows |
 |---|---|

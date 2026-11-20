@@ -40,6 +40,8 @@ export const setSettingAction = async (key: string, value: boolean | number | st
 export const togglePermissionAction = async (user: string, permission: string, on: boolean) =>
   run((c) => (on ? access.grantPermission(c, { user, permission }) : access.revokePermission(c, { user, permission })));
 
+export const toggleGroupAction = async (user: string, group: string, on: boolean) => run((c) => access.setUserGroup(c, { user, group, on }));
+
 export const answerCloseItemAction = async (input: { id: string; answer: string; note?: string }) => run((c) => close.answerCloseItem(c, input));
 export const waiveCloseItemAction = async (input: { id: string; reason: string }) => run((c) => close.waiveCloseItem(c, input));
 export const runCloseChecksAction = async (period: string) => run((c) => close.runCloseChecks(c, period));

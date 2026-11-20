@@ -3,7 +3,7 @@ import { sql } from 'drizzle-orm';
 import '../src/services';
 import { migrate, openNeon, rows } from '../src/db/client';
 import { databasePolicy } from '../src/db/policy';
-import { loadActor } from '../src/domain/access';
+import { ensureAccessSetup, loadActor } from '../src/domain/access';
 import { bootstrap, ensureOwnerGrants } from '../src/domain/seed';
 import { ensureCrmSetup } from '../src/crm/grants';
 import { ensureMarketingSetup, ensureP3Setup } from '../src/marketing/setup';
@@ -40,6 +40,8 @@ if (!policy.allowed) {
     }
     const owners = await ensureOwnerGrants(handle.db);
     if (owners.granted || owners.widened) console.log(`migrate: owner grants +${owners.granted}, widened ${owners.widened}`);
+    const access = await ensureAccessSetup(handle.db);
+    if (access.verbs) console.log(`migrate: create and edit switches carried over: ${access.verbs} grants`);
     const crm = await ensureCrmSetup(handle.db);
     if (crm.granted || crm.pipeline || crm.contacts || crm.domains) console.log(`migrate: CRM setup: ${crm.granted} grants, default pipeline ${crm.pipeline ? 'created' : 'kept'}, ${crm.contacts} contacts staged, ${crm.domains} account domains filled`);
     if ((await ensureMarketingSetup(handle.db)).seeded) console.log('migrate: marketing defaults created');

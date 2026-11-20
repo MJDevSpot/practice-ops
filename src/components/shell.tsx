@@ -146,7 +146,7 @@ export function Shell({ user, period, timer, data, devUsers, signOut, children }
             <ThemeToggle />
             {devUsers && (
               <label className="mt-2 block text-white/60">
-                View as (dev)
+                View as
                 <select className="mt-1 block w-full rounded bg-navy-deep px-2 py-1 text-white" value={user.email} onChange={(e) => { void viewAsAction(e.target.value).then(() => location.reload()); }}>
                   {devUsers.map((u) => <option key={u.Email} value={u.Email}>{u.Name}</option>)}
                 </select>

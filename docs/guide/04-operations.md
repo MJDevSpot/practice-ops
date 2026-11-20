@@ -14,7 +14,7 @@ A few conventions hold across every area below. They are stated once here and as
 | Financial period | One calendar month, named `YYYY-MM`. Its status is Open, In review or Closed. A period row is created the first time any date in that month is used. | `src/domain/core.ts` (`periodFor`) |
 | Period lock | Any write dated inside a Closed period is refused with the error code `PERIOD_CLOSED` and a hint to log an adjusting entry in the open period or reopen the period. | `src/domain/core.ts` (`openPeriodFor`) |
 | Earned revenue | Revenue is earned on the contract schedule, or when a delivery is recorded. A payment arriving in the bank never creates revenue; it only shows that revenue was collected. | `src/domain/contracts.ts`, `src/domain/bank.ts` |
-| Permission | A named right granted to one user, one at a time. Some permissions carry a scope: All projects, or Assigned (only projects where the user is a team member). | `src/platform/permissions.ts`, `src/platform/records.ts` |
+| Permission | A named right granted to one user, singly or as part of a permission group. Some permissions carry a scope: All projects, or Assigned (only projects where the user is a team member). | `src/platform/permissions.ts`, `src/platform/records.ts` |
 | Money hidden by field | Revenue fields need "View revenue"; cost and margin fields need "View cost and margin". Without the permission the field comes back null or absent on every screen, tool and export. Margin needs both, because margin plus revenue would reveal cost. | `src/domain/contracts.ts` (`shape`) |
 | Human decision | An action that a person must confirm. Through the agent (MCP) server these take two calls: the first returns a summary and a confirmation token that lasts 10 minutes; the second, with the token, commits. The token is refused if the arguments or the underlying data changed in between. | `src/mcp/tools.ts` (`runTool`) |
 | Agent writes | Every agent write accepts `dry_run` (report what would change, change nothing) and `idempotency_key` (a repeated call returns the first result). Any agent write also needs the "Connect an AI agent through the MCP" permission. | `src/mcp/tools.ts` |
@@ -689,7 +689,41 @@ Not built: client comments, invitation emails, an agent endpoint for clients, an
 
 ### Purpose
 
-Access is granted one permission at a time. There are no fixed roles. Presets exist only to tick a sensible starting set.
+Access is given through five permission groups, and adjusted one permission at a time. A person is switched into a group to get its standard set of permissions; any single permission can then be turned off or on for that person. What every check reads is still the person's individual permissions, so a group is a convenient way to grant and remove them together, not a separate layer.
+
+### Permission groups
+
+| Group | For | Records it covers | Key actions |
+| --- | --- | --- | --- |
+| Admin | Whoever runs the system | Everything | Manage users and groups, settings, API keys, the audit log, integrations, privacy requests |
+| Sales | People who sell | Accounts, contacts, deals, quotes, activities | Import, export, merge duplicates, connect a mailbox, sales sequences, reply to texts |
+| Billing | Whoever keeps the books | Contracts, expenses, bank transactions, cost rates | Approve time, match bank transactions, close and reopen a month, export financial data |
+| Marketing | People who run marketing | Emails, audiences, broadcasts, journeys, forms, campaigns, text templates, reports | Send a broadcast, activate a journey, manage consent, lift a suppression, connect ad accounts |
+| Ops | People who deliver the work | Projects, tasks, board cards, time entries, expenses | Manage a project's team, edit others' time, give clients portal access, link Basecamp projects |
+
+The exact permissions in each group are the `GROUPS` table in `src/platform/permissions.ts`. Groups overlap on purpose: several include "View accounts, contacts and CRM records" and "Connect an AI agent", because several kinds of people need them.
+
+**How a group is on or off.** Each group has one core permission (for Sales, "Manage deals and quotes"; for Billing, "View financial reports"; for Marketing, "Create and edit emails..."; for Ops, "Log own time"; for Admin, "Manage users and permissions"). A person counts as being in a group when they hold its core permission. Nothing else is stored, so the groups shown for a person can never disagree with what they can do.
+
+**Turning a group on** grants every permission in it that the person does not already hold. **Turning it off** removes the group's permissions that no other group of theirs gives; a permission two of their groups share stays. Turning Admin off for the last person who can manage users is refused, and nothing changes.
+
+### Create and edit switches
+
+For the main record types, creating and editing are separate switches:
+
+| Record | Needs the "manage" permission | Create switch | Edit switch (also delete) |
+| --- | --- | --- | --- |
+| Account | Manage accounts, contacts and activities | Create accounts | Edit and delete accounts |
+| Contact | Manage accounts, contacts and activities | Create contacts | Edit and delete contacts |
+| Deal | Manage deals and quotes | Create deals | Edit and delete deals |
+| Contract | Manage contracts and lines | Create contracts | Edit and delete contracts |
+| Expense | Manage expenses | Create expenses | Edit and delete expenses |
+| Project | Manage projects and tasks | Create projects | Edit and delete projects |
+| Task | Manage projects and tasks | Create tasks | Edit and delete tasks |
+
+A record action needs both the "manage" permission and the switch for that action (`assertWritable` in `src/platform/records.ts`). Granting a "manage" permission grants its switches with it, so "manage" means what it always did; a switch can then be taken away alone. A switch without its "manage" permission allows nothing. Marketing records do not have separate create and edit switches: one permission covers creating and editing emails, audiences, campaigns and draft broadcasts. The switches apply to people and their agents; work the system does on its own account, such as creating a contact from a form submission, is not subject to them.
+
+When the switches were introduced, everyone who held a "manage" permission was given its switches once (`ensureAccessSetup` in `src/domain/access.ts`), so nobody's access changed.
 
 ### Records
 
@@ -717,6 +751,8 @@ The full catalog, including CRM and marketing permissions, is in `src/platform/p
 
 ### Presets for operations
 
+Presets are older named starting sets, still used when a person is first set up through an agent or a script. The groups above are what the Settings screen uses.
+
 | Preset | Scope | In short |
 | --- | --- | --- |
 | Owner | All | Every permission. |
@@ -727,7 +763,7 @@ The full catalog, including CRM and marketing permissions, is in `src/platform/p
 ### Process
 
 1. A person with "Manage users and permissions" adds a user in Settings, under People and permissions. The new user starts with no permissions.
-2. Permissions are granted one at a time, or a preset is applied. Project-related permissions take a scope.
+2. Under the person's name, a group is switched on. Opening a group shows the switches inside it, each of which can be turned off or on for that person. Every permission for every person is also listed in one grid further down the screen. Project-related permissions take a scope.
 3. On first sign-in, the sign-in identity (Clerk) is linked to the user with the same verified email. The link is audited (`linkClerkUser` in `src/domain/access.ts`).
 4. Permissions are revoked the same way.
 

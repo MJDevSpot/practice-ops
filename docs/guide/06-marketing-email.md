@@ -663,7 +663,7 @@ Flagged events are stored but excluded from engagement, reports, A/B winners and
 
 Clicks are tracked by the system's own redirect (next section). SES's own open and click tracking is treated as off: SES-sourced Open and Click events are recorded but change nothing.
 
-Opens are tracked by the system's own pixel. When a marketing email is merged for a recipient, `src/marketing/merge.ts` adds a 1x1 image as the last thing in the body, pointing at `/p/mkt/o/<token>` with a signed token for that send; the route records an Opened event. Operational mail and one-to-one sales mail carry no pixel. Mail clients that fetch images on the recipient's behalf (Apple Mail Privacy Protection) and link scanners are flagged as machine opens and do not count as engagement, so an open figure is a lower bound on people who saw the email, and clicks remain the stronger signal.
+Opens are tracked by the system's own pixel. When a marketing email is merged for a recipient, `src/marketing/merge.ts` adds a 1x1 image as the last thing in the body, pointing at `/p/mkt/o/<token>` with a signed token for that send; the route records an Opened event. Operational mail, one-to-one sales mail, previews and test sends carry no pixel. Mail clients that fetch images on the recipient's behalf (Apple Mail Privacy Protection) and link scanners are flagged as machine opens and do not count as engagement, so an open figure is a lower bound on people who saw the email, and clicks remain the stronger signal.
 
 ### Replies
 

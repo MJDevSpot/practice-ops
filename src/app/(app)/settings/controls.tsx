@@ -3,7 +3,7 @@
 import { Check } from 'lucide-react';
 import { Dialog } from 'radix-ui';
 import { useOptimistic, useState, useTransition } from 'react';
-import { setSettingAction, togglePermissionAction } from '@/app/actions';
+import { setSettingAction, toggleGroupAction, togglePermissionAction } from '@/app/actions';
 import { useAct } from '@/components/shell';
 import { Button, cx } from '@/components/ui';
 
@@ -51,6 +51,40 @@ export function PermissionToggle({ user, userName, permission, label, on }: { us
           <div className="mt-5 flex justify-end gap-2">
             <Dialog.Close asChild><Button variant="ghost">Cancel</Button></Dialog.Close>
             <Button variant="decision" disabled={pending} onClick={() => start(async () => { await act(togglePermissionAction(user, permission, !on), on ? 'Permission revoked' : 'Permission granted'); setOpen(false); })}>
+              Confirm
+            </Button>
+          </div>
+        </Dialog.Content>
+      </Dialog.Portal>
+    </Dialog.Root>
+  );
+}
+
+/** Turning a whole permission group on or off for one person. A human decision, confirmed like a single permission. */
+export function GroupToggle({ user, userName, group, description, on, customised }: { user: string; userName: string; group: string; description: string; on: boolean; customised: boolean }) {
+  const act = useAct();
+  const [open, setOpen] = useState(false);
+  const [pending, start] = useTransition();
+  return (
+    <Dialog.Root open={open} onOpenChange={setOpen}>
+      <Dialog.Trigger asChild>
+        <button role="switch" aria-checked={on} aria-label={`${group} group for ${userName}`}
+          className={cx('relative h-6 w-11 shrink-0 rounded-full transition-colors', on ? 'bg-navy' : 'bg-rule')}>
+          <span className={cx('absolute top-0.5 size-5 rounded-full bg-surface shadow transition-[left]', on ? 'left-[22px]' : 'left-0.5')} />
+          <span className="sr-only">{on ? (customised ? 'On, with changes' : 'On') : 'Off'}</span>
+        </button>
+      </Dialog.Trigger>
+      <Dialog.Portal>
+        <Dialog.Overlay className="fixed inset-0 z-40 animate-fade bg-navy-deep/40 backdrop-blur-[2px]" />
+        <Dialog.Content className="fixed left-1/2 top-[22vh] z-50 w-[min(460px,calc(100vw-2rem))] -translate-x-1/2 animate-rise rounded-xl border border-rule bg-surface p-6 shadow-pop">
+          <Dialog.Title className="font-display text-[20px] font-extrabold text-ink">Turn {group} {on ? 'off' : 'on'} for {userName}?</Dialog.Title>
+          <Dialog.Description className="mt-2 text-[15px] text-ink-soft">
+            {description}{' '}
+            {on ? `${userName} will lose every ${group} permission that no other group of theirs gives.` : `${userName} will get every ${group} permission. You can turn single ones off afterwards.`} The change is recorded in the audit log.
+          </Dialog.Description>
+          <div className="mt-5 flex justify-end gap-2">
+            <Dialog.Close asChild><Button variant="ghost">Cancel</Button></Dialog.Close>
+            <Button variant="decision" disabled={pending} onClick={() => start(async () => { await act(toggleGroupAction(user, group, !on), on ? `${group} turned off` : `${group} turned on`); setOpen(false); })}>
               Confirm
             </Button>
           </div>

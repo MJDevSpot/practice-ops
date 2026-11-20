@@ -108,6 +108,7 @@ describe('permissions', () => {
       'agent.connect', 'automation.view', 'booking.manage', 'contracts.view', 'crm.connectMailbox', 'crm.export', 'crm.manage', 'crm.manageDeals',
       'crm.view', 'crm.viewAll', 'marketing.salesSequences', 'marketing.view', 'money.viewRevenue', 'texts.reply', 'texts.view', // Phase 4
       'reports.view', // Phase 5 (contract 5.0)
+      'crm.createAccounts', 'crm.createContacts', 'crm.createDeals', 'crm.editAccounts', 'crm.editContacts', 'crm.editDeals', // create and edit switches, which "manage" brings
     ].sort());
     for (const p of ['Delivery lead', 'Contributor', 'Bookkeeper']) {
       expect(PRESETS[p]!.permissions.filter((k) => k.startsWith('automation.') || k.startsWith('booking.') || k === 'marketing.sendEvents'), p).toEqual([]);

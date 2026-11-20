@@ -58,6 +58,29 @@ describe('createPipeline', () => {
 });
 
 describe('Deal hooks: stage requirements and computed fields', () => {
+  it('expected revenue is amount times the stage probability, and follows both', async () => {
+    const d = await newDeal(w.owner, 'Expected revenue deal', { Amount: 200_000, Type: 'New business' });
+    const at = await get(w.owner, 'PipelineStage', d.StageId as string);
+    expect(d.ExpectedRevenue).toBe(Math.round((200_000 * Number(at.Probability)) / 100));
+    expect(d.Type).toBe('New business');
+    const more = await update(w.owner, 'Deal', d.Id as string, { Amount: 400_000 });
+    expect(more.ExpectedRevenue).toBe(Math.round((400_000 * Number(at.Probability)) / 100));
+    const none = await newDeal(w.owner, 'No amount deal');
+    expect(none.ExpectedRevenue ?? null).toBeNull();
+    expect(await code(update(w.owner, 'Deal', d.Id as string, { ExpectedRevenue: 1 }))).not.toBe('OK');
+  });
+
+  it('accounts and contacts take the standard fields', async () => {
+    const a = await create(w.owner, 'Account', { Name: 'Standard Fields Co', AnnualRevenue: 250_000_000, NumberOfEmployees: 40, Rating: 'Hot', Ownership: 'Private',
+      AccountSource: 'Referral', AccountNumber: 'A-100', Site: 'Headquarters', ShippingCity: 'Austin', ShippingState: 'TX' });
+    expect(a).toMatchObject({ AnnualRevenue: 250_000_000, NumberOfEmployees: 40, Rating: 'Hot', Ownership: 'Private', ShippingCity: 'Austin' });
+    const boss = await create(w.owner, 'Contact', { LastName: 'Boss', AccountId: a.Id });
+    const c = await create(w.owner, 'Contact', { LastName: 'Report', AccountId: a.Id, Salutation: 'Dr.', ReportsToId: boss.Id, MailingCity: 'Austin',
+      Birthdate: '1980-04-02', AssistantName: 'Sam', DoNotCall: true });
+    expect(c).toMatchObject({ Salutation: 'Dr.', ReportsToId: boss.Id, MailingCity: 'Austin', Birthdate: '1980-04-02', DoNotCall: true });
+    expect(await code(create(w.owner, 'Account', { Name: 'Bad rating co', Rating: 'Lukewarm' }))).not.toBe('OK');
+  });
+
   it('required fields block entering a stage and name the missing ones', async () => {
     const d = await newDeal(w.owner, 'Req block');
     expect(d.Status).toBe('Open');

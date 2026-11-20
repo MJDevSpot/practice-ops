@@ -401,11 +401,22 @@ const CORE_TOOLS: ToolDef[] = [
     run: (ctx, a) => access.revokePermission(ctx, a),
   }),
   tool({
+    name: 'set_user_group', title: 'Turn a permission group on or off for a user', kind: 'human', destructive: true,
+    input: { user: ref('User'), group: z.enum(['Admin', 'Sales', 'Billing', 'Marketing', 'Ops']), on: z.boolean().describe('true grants the group; false removes it') },
+    description: 'Switches one user into or out of a permission group (Admin, Sales, Billing, Marketing, Ops). On grants every permission of the group. Off removes the ones no other group of theirs gives. A person must confirm. See list_permissions for what each group holds.',
+    prepare: async (ctx, a) => { need(ctx, 'admin.manageUsers'); return { action: a.on ? 'Turn group on' : 'Turn group off', user: (await rec.resolve(ctx, 'User', a.user)).Name, group: a.group }; },
+    run: (ctx, a) => access.setUserGroup(ctx, a),
+  }),
+  tool({
     name: 'list_permissions', title: 'List permissions', kind: 'read', input: {},
-    description: 'The permission catalog and presets, plus the permissions you hold.',
+    description: 'The permission catalog, the five permission groups and what each holds, the presets, plus the permissions and groups you hold.',
     run: async (ctx) => {
-      const { PERMISSIONS, PRESETS } = await import('../platform/permissions');
-      return { catalog: PERMISSIONS, presets: Object.fromEntries(Object.entries(PRESETS).map(([k, v]) => [k, v.permissions])), yours: Object.fromEntries(ctx.actor.grants) };
+      const { GROUPS, PERMISSIONS, PRESETS } = await import('../platform/permissions');
+      return {
+        catalog: PERMISSIONS, groups: Object.fromEntries(Object.entries(GROUPS).map(([k, v]) => [k, { description: v.description, permissions: v.permissions }])),
+        presets: Object.fromEntries(Object.entries(PRESETS).map(([k, v]) => [k, v.permissions])),
+        yours: Object.fromEntries(ctx.actor.grants), yourGroups: access.groupsOf(ctx.actor.grants.keys()),
+      };
     },
   }),
   tool({

@@ -561,7 +561,7 @@ async function fromAddress(ctx: Ctx, send: Row, email: Row | null, sender: Row, 
   return { from: `${name} <${address(s.localPart)}>`, ...(reply ? { replyTo: reply } : {}) };
 }
 
-/** The open pixel, as the last thing in the body. Marketing mail only: one-to-one sales mail and operational mail carry none. */
+/** The open pixel, as the last thing in the body. Marketing mail only: one-to-one sales mail, operational mail, previews and test sends carry none. */
 function withOpenPixel(html: string, sendId: string, base: string): string {
   const img = `<img src="${base}/p/mkt/o/${openToken(sendId)}" width="1" height="1" alt="" style="display:block;border:0;width:1px;height:1px">`;
   const i = html.search(/<\/body\s*>/i);
@@ -664,7 +664,8 @@ async function merge(ctx: Ctx, input: MergeInput, batch: MergeBatch | null): Pro
       ? rewriteWith(String(htmlSrc), sendId, base, (u) => stored.indexOf(u))
       : rewriteLinks(String(htmlSrc), sendId, base, {});
     html = withPreheader(await renderWith(HTML, fill(src), scope), oneLine(await renderWith(PLAIN, fill(previewSrc), scope)));
-    if (send.Class === 'Marketing') html = withOpenPixel(html, sendId, base);
+    // No pixel in previews and test sends: nobody's opens are being measured, and a preview must render the same twice.
+    if (send.Class === 'Marketing' && send.Origin !== 'Test') html = withOpenPixel(html, sendId, base);
   }
   const subject = oneLine(await renderWith(PLAIN, fill(subjectSrc), scope));
   const text = await renderWith(PLAIN, fill(textSrc ?? undefined), scope);

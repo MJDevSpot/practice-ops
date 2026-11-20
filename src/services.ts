@@ -23,7 +23,7 @@ import './automation';
 import './ops';
 import { migrate, openNeon, openPglite, type DbHandle } from './db/client';
 import { databasePolicy } from './db/policy';
-import { loadActor } from './domain/access';
+import { ensureAccessSetup, loadActor } from './domain/access';
 import { bootstrap, ensureOwnerGrants, seedDemo } from './domain/seed';
 import { ensureCrmSetup } from './crm/grants';
 import { ensureMarketingSetup, ensureP3Setup } from './marketing/setup';
@@ -81,6 +81,7 @@ async function open(): Promise<DbHandle> {
   const email = process.env.OPS_OWNER_EMAIL ?? 'owner@example.test';
   await bootstrap(handle.db, { firstName: process.env.OPS_OWNER_FIRST_NAME ?? SITE.ownerFirstName, lastName: process.env.OPS_OWNER_LAST_NAME, email });
   await ensureOwnerGrants(handle.db);
+  await ensureAccessSetup(handle.db);
   await ensureCrmSetup(handle.db);
   await ensureMarketingSetup(handle.db);
   await ensureP3Setup(handle.db);

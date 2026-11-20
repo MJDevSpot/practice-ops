@@ -25,6 +25,7 @@ import { sql0170Mu1JobDedupeDrop } from './migrations/0170_mu_1_job_dedupe_drop'
 import { sql0170Mu2Objects } from './migrations/0170_mu_2_objects';
 import { sql0180P81Objects } from './migrations/0180_p8_1_objects';
 import { sql0180P82ReplyHeaders } from './migrations/0180_p8_2_reply_headers';
+import { sql0190CrmStandardFields } from './migrations/0190_crm_standard_fields';
 import { sql0180P83IndexSendContactQueued } from './migrations/0180_p8_3_index_send_contact_queued';
 import { sql0180P84IndexFormSubmissionPerson } from './migrations/0180_p8_4_index_form_submission_person';
 import { sql0180P85SendAutoanalyze } from './migrations/0180_p8_5_send_autoanalyze';
@@ -106,6 +107,8 @@ const MIGRATIONS: { id: string; sql: string }[] = [
   { id: '0180_p8_5_send_autoanalyze', sql: sql0180P85SendAutoanalyze },
   // Phase 8 load-test fix M: the mailbox cap reads by mailbox.
   { id: '0180_p8_6_index_send_mailbox', sql: sql0180P86IndexSendMailbox },
+  // Standard CRM fields on accounts, contacts and deals (shipping and mailing address, revenue, employees, rating, deal type and so on).
+  { id: '0190_crm_standard_fields', sql: sql0190CrmStandardFields },
 ];
 
 export async function rows<T = Row>(db: Db, q: SQL): Promise<T[]> {

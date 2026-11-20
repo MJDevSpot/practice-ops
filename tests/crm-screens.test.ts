@@ -50,12 +50,18 @@ describe('list screen helpers', () => {
     expect(() => coerceBulkValue('Integer', 'abc')).toThrow(/whole number/);
   });
 
-  it('reads list state from the address, ignoring junk', () => {
+  it('reads list state from the address, ignoring junk', async () => {
     const s = parseListState({ view: 'v1', filters: JSON.stringify([{ field: 'Status', value: 'Open' }]), cols: 'Name,Amount', sort: 'Amount:desc', cursor: 'abc' });
     expect(s).toMatchObject({ view: 'v1', filters: [{ field: 'Status', value: 'Open' }], columns: ['Name', 'Amount'], sort: [{ field: 'Amount', dir: 'desc' }], cursor: 'abc', edited: true });
     const bad = parseListState({ filters: '{not json' });
     expect(bad.filters).toEqual([]);
     expect(bad.edited).toBe(false);
     expect(DEFAULT_COLUMNS.Contact).toContain('Name');
+    // Every default column is a real, readable field of its object, and the three main lists show at least eight.
+    for (const object of ['Account', 'Contact', 'Deal'] as const) {
+      const fields = new Set((await records.describeObject(w.owner, object)).fields.map((f) => f.name));
+      expect(DEFAULT_COLUMNS[object].length).toBeGreaterThanOrEqual(8);
+      for (const c of DEFAULT_COLUMNS[object]) expect(fields.has(c), `${object}.${c}`).toBe(true);
+    }
   });
 });

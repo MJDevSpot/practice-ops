@@ -451,7 +451,7 @@ export async function audit(ctx: Ctx, action: string, o: ObjectDef, id: string, 
 /** The registry entry a write targets: internal objects are reachable here (system callers only, via assertWritable). */
 const target = (name: string): ObjectDef => (Object.hasOwn(OBJECTS, name) ? OBJECTS[name]! : obj(name));
 
-export function assertWritable(ctx: Ctx, o: ObjectDef, opts: WriteOpts): void {
+export function assertWritable(ctx: Ctx, o: ObjectDef, opts: WriteOpts, verb?: 'create' | 'edit' | 'both'): void {
   // Ledger rows are written only by ledger.append, whoever is asking.
   if (o.ledger) throw new OpsError('UNSUPPORTED', `${o.plural} are append-only and cannot be written through the record verbs.`, 'Use ledger.append.');
   if (opts.system) return;
@@ -461,6 +461,17 @@ export function assertWritable(ctx: Ctx, o: ObjectDef, opts: WriteOpts): void {
     throw new OpsError('UNSUPPORTED', `${o.plural} cannot be changed through the record verbs.`, 'Use the task-shaped tool for this object.');
   }
   if (o.write) need(ctx, o.write, `change ${o.plural.toLowerCase()}`);
+  if (o.verbs && verb) {
+    if (verb !== 'edit') need(ctx, o.verbs.create, `create ${o.plural.toLowerCase()}`);
+    if (verb !== 'create') need(ctx, o.verbs.edit, `edit ${o.plural.toLowerCase()}`);
+  }
+}
+
+/** Whether the caller may create (or edit) records of this object: its write permission plus the verb's, where it has one. */
+export function canWrite(ctx: Ctx, objectName: string, verb: 'create' | 'edit'): boolean {
+  const o = OBJECTS[objectName];
+  if (!o || o.ledger || o.internal || o.genericWrite === false || o.appendOnly) return false;
+  return (!o.write || has(ctx, o.write)) && (!o.verbs || has(ctx, o.verbs[verb]));
 }
 
 function accept(o: ObjectDef, input: Row, opts: WriteOpts, creating: boolean): Row {
@@ -483,7 +494,7 @@ function assertRequired(o: ObjectDef, next: Row): void {
 
 export async function create(ctx: Ctx, objectName: string, input: Row, opts: WriteOpts = {}): Promise<Row> {
   const o = target(objectName);
-  assertWritable(ctx, o, opts);
+  assertWritable(ctx, o, opts, 'create');
   return withTx(ctx, async (tx) => {
     const defs = await customDefs(tx, o);
     const next = accept(o, await mergeCustom(o, defs, input, null), opts, true);
@@ -518,7 +529,7 @@ export async function create(ctx: Ctx, objectName: string, input: Row, opts: Wri
 
 export async function update(ctx: Ctx, objectName: string, id: string, input: Row, opts: WriteOpts & { ifModstamp?: string } = {}): Promise<Row> {
   const o = target(objectName);
-  assertWritable(ctx, o, opts);
+  assertWritable(ctx, o, opts, 'edit');
   return withTx(ctx, async (tx) => {
     const prev = await loadRaw(tx, o, id, { unscoped: opts.system });
     if (!prev) throw notFound(o.label.toLowerCase(), id);
@@ -558,7 +569,7 @@ export async function update(ctx: Ctx, objectName: string, id: string, input: Ro
 /** Insert or update on a natural key, so a sync or a retried call never creates a duplicate. */
 export async function upsert(ctx: Ctx, objectName: string, keyFields: string[], input: Row, opts: WriteOpts = {}) {
   const o = target(objectName);
-  assertWritable(ctx, o, opts);
+  assertWritable(ctx, o, opts, 'both');
   if (!keyFields.length || keyFields.some((k) => input[k] == null)) throw invalid('Upsert needs a value for every key field.', undefined, { keyFields });
   return withTx(ctx, async (tx) => {
     const conds = keyFields.map((k) => {
@@ -580,7 +591,7 @@ export async function upsert(ctx: Ctx, objectName: string, keyFields: string[], 
 
 export async function remove(ctx: Ctx, objectName: string, id: string, opts: WriteOpts = {}): Promise<Row> {
   const o = target(objectName);
-  assertWritable(ctx, o, opts);
+  assertWritable(ctx, o, opts, 'edit');
   return withTx(ctx, async (tx) => {
     const prev = await loadRaw(tx, o, id, { unscoped: opts.system });
     if (!prev) throw notFound(o.label.toLowerCase(), id);
@@ -609,7 +620,7 @@ export async function remove(ctx: Ctx, objectName: string, id: string, opts: Wri
 
 export async function undelete(ctx: Ctx, objectName: string, id: string, opts: WriteOpts = {}): Promise<Row> {
   const o = target(objectName);
-  assertWritable(ctx, o, opts);
+  assertWritable(ctx, o, opts, 'edit');
   return withTx(ctx, async (tx) => {
     const prev = await loadRaw(tx, o, id, { deleted: true, unscoped: opts.system });
     if (!prev?.IsDeleted) throw notFound(`deleted ${o.label.toLowerCase()}`, id);

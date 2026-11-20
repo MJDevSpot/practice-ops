@@ -1,3 +1,4 @@
+import { SITE } from '@/site/config';
 import { SignOutButton } from '@clerk/nextjs';
 import { redirect } from 'next/navigation';
 import { portalCtx } from '@/auth/portal-session';
@@ -48,6 +49,7 @@ export default async function AppLayout({ children }: { children: React.ReactNod
       devUsers={users ? users.records.map((u) => ({ Email: u.Email, Name: u.Name })) : null}
       signOut={CLERK_ENABLED ? <SignOutButton><button className="mt-2 text-white/70 underline decoration-white/30 underline-offset-4 hover:text-white">Sign out</button></SignOutButton> : null}
     >
+      {SITE.banner && <p role="status" className="mb-4 rounded-lg border border-rule bg-cloud px-4 py-2 text-[14px] text-ink">{SITE.banner}</p>}
       {children}
     </Shell>
   );

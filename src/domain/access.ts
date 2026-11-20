@@ -3,7 +3,8 @@ import { rows, type Db, type Row } from '../db/client';
 import { has, makeCtx, need, today, withTx, type Actor, type Ctx } from '../platform/context';
 import { invalid, OpsError } from '../platform/errors';
 import { OBJECTS } from '../platform/objects';
-import { isPermission, PERMISSIONS, PRESETS, type PermissionKey, type Scope } from '../platform/permissions';
+import { GROUP_KEYS, GROUPS, isGroup, isPermission, PERMISSIONS, PRESETS, VERBS_OF, type GroupKey, type PermissionKey, type Scope } from '../platform/permissions';
+import { systemCtx } from '../platform/jobs';
 import { audit, create, loadRaw, query, registerHooks, resolve } from '../platform/records';
 import { openPeriodFor } from './core';
 
@@ -44,6 +45,8 @@ export async function grantPermission(ctx: Ctx, input: { user: string; permissio
       await tx.db.execute(sql`update "permission_grant" set "scope" = ${scope}, "system_modstamp" = now() where "id" = ${hit.id}`);
       await audit(tx, 'Grant', OBJECTS.PermissionGrant!, hit.id, `${user.Name}: ${input.permission}`, { Scope: hit.scope }, { Scope: scope });
     } else {
+      // A "manage" permission brings its create and edit switches, so it keeps meaning what it always did.
+      for (const verb of VERBS_OF[input.permission as PermissionKey] ?? []) await grantPermission(tx, { user: user.Id as string, permission: verb });
       await create(tx, 'PermissionGrant', { Name: `${user.Name}: ${input.permission}`, UserId: user.Id, Permission: input.permission, Scope: scope, GrantedById: tx.actor.userId, GrantedDate: tx.now.toISOString() }, { system: true, action: 'Grant' });
     }
     return { user: user.Name, permission: input.permission, scope, changed: true };
@@ -76,11 +79,78 @@ export async function applyPreset(ctx: Ctx, user: string, preset: string) {
   });
 }
 
+/** The groups a set of grants amounts to: a group is on when its core permission is held. Nothing else is stored. */
+export function groupsOf(held: Iterable<string>): GroupKey[] {
+  const set = new Set(held);
+  return GROUP_KEYS.filter((k) => set.has(GROUPS[k].core));
+}
+
+/**
+ * Switches a person into or out of a permission group. On: grants every permission of the group they do not hold yet.
+ * Off: takes away the group's permissions that no other group of theirs gives. Single permissions stay adjustable
+ * afterwards with grantPermission and revokePermission.
+ */
+export async function setUserGroup(ctx: Ctx, input: { user: string; group: string; on: boolean }): Promise<{ user: string; group: GroupKey; on: boolean; granted: number; revoked: number }> {
+  need(ctx, 'admin.manageUsers');
+  if (!isGroup(input.group)) throw invalid(`"${input.group}" is not a permission group.`, `Groups: ${GROUP_KEYS.join(', ')}.`);
+  const group: GroupKey = input.group;
+  return withTx(ctx, async (tx) => {
+    const user = await resolve(tx, 'User', input.user);
+    const userId = user.Id as string;
+    let granted = 0;
+    let revoked = 0;
+    if (input.on) {
+      for (const permission of GROUPS[group].permissions) if ((await grantPermission(tx, { user: userId, permission })).changed) granted += 1;
+    } else {
+      const held = await rows<{ permission: string }>(tx.db, sql`select "permission" from "permission_grant" where "user_id" = ${userId} and not "is_deleted"`);
+      const kept = new Set(groupsOf(held.map((h) => h.permission)).filter((g) => g !== group).flatMap((g) => GROUPS[g].permissions));
+      // "Manage users" first: if this would leave no one able to manage users, the refusal comes before anything is taken away.
+      const drop = GROUPS[group].permissions.filter((p) => !kept.has(p)).sort((a, b) => Number(b === 'admin.manageUsers') - Number(a === 'admin.manageUsers'));
+      for (const permission of drop) if ((await revokePermission(tx, { user: userId, permission })).changed) revoked += 1;
+    }
+    return { user: user.Name as string, group, on: input.on, granted, revoked };
+  });
+}
+
+/**
+ * One-time carry-over for the create and edit switches. Nobody's access changes: each person holding a "manage"
+ * permission gets its create and edit switches, which is what "manage" already allowed. Safe to call on every start.
+ */
+const VERBS_DONE = 'access.verbsBackfilled';
+export async function ensureAccessSetup(db: Db): Promise<{ verbs: number }> {
+  const [hit] = await rows(db, sql`select 1 from "setting" where "name" = ${VERBS_DONE} and not "is_deleted"`);
+  if (hit) return { verbs: 0 };
+  const ctx = await systemCtx(db);
+  return withTx(ctx, async (tx) => {
+    let verbs = 0;
+    const grants = await rows<{ user_id: string; permission: string; name: string }>(tx.db, sql`select g."user_id", g."permission", u."name" from "permission_grant" g
+      join "app_user" u on u."id" = g."user_id" where not g."is_deleted" and not u."is_deleted"`);
+    const held = new Map<string, Set<string>>();
+    const nameOf = new Map<string, string>();
+    for (const g of grants) { (held.get(g.user_id) ?? held.set(g.user_id, new Set()).get(g.user_id)!).add(g.permission); nameOf.set(g.user_id, g.name); }
+    for (const [userId, perms] of held) {
+      for (const [base, list] of Object.entries(VERBS_OF)) {
+        if (!perms.has(base)) continue;
+        for (const verb of list ?? []) {
+          if (perms.has(verb)) continue;
+          await create(tx, 'PermissionGrant', { Name: `${nameOf.get(userId)}: ${verb}`, UserId: userId, Permission: verb, Scope: 'All', GrantedById: tx.actor.userId, GrantedDate: tx.now.toISOString() }, { system: true });
+          verbs += 1;
+        }
+      }
+    }
+    await create(tx, 'Setting', { Name: VERBS_DONE, Value: true }, { system: true });
+    return { verbs };
+  });
+}
+
 export async function listUsers(ctx: Ctx) {
   const { records } = await query(ctx, 'User', { orderBy: [{ field: 'Name' }], limit: 200 });
   if (!has(ctx, 'admin.manageUsers')) return records.map((u): Row => ({ ...u, grants: undefined }));
   const grants = await rows<{ user_id: string; permission: string; scope: string }>(ctx.db, sql`select "user_id", "permission", "scope" from "permission_grant" where not "is_deleted"`);
-  return records.map((u): Row => ({ ...u, grants: grants.filter((g) => g.user_id === u.Id).map((g) => ({ permission: g.permission, scope: g.scope })) }));
+  return records.map((u): Row => {
+    const mine = grants.filter((g) => g.user_id === u.Id);
+    return { ...u, grants: mine.map((g) => ({ permission: g.permission, scope: g.scope })), groups: groupsOf(mine.map((g) => g.permission)) };
+  });
 }
 
 // ── Delivery hooks that belong with neither time nor contracts ─────────────────────────────────────

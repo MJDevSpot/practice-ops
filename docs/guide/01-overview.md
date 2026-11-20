@@ -325,7 +325,8 @@ accounts. They were built and tested against fake providers that follow each pro
 | Period | A calendar month in the books: open, closed, or reopened |
 | Pipeline | An ordered set of stages a deal moves through |
 | Portal access | A record tying one contact to one project they may see in the client portal |
-| Preset | A named starting set of permissions |
+| Permission group | One of five fixed bundles of permissions (Admin, Sales, Billing, Marketing, Ops) that a person is switched into |
+| Preset | An older named starting set of permissions, used by scripts and agents |
 | Record service | The one module that reads and writes business tables, applying permissions, validation, audit and hooks |
 | Record verbs | Query, get, create, update, upsert, delete and undelete |
 | Revenue schedule | The months in which a contract line's revenue is earned |

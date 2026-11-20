@@ -194,6 +194,9 @@ export const PERSON_COLUMNS: Record<string, ColumnClasses> = {
   Contact: {
     erased: ['name', 'first_name', 'last_name', 'title', 'department', 'email', 'phone', 'mobile_phone', 'description', 'custom', 'time_zone', 'linked_in_url',
       'import_key', 'first_touch', 'latest_touch', 'text_number', 'phone_issue',
+      'salutation', 'mailing_street', 'mailing_city', 'mailing_state', 'mailing_postal_code', 'mailing_country', 'birthdate', 'assistant_name', 'assistant_phone',
+      // Who the erased person reports to is part of their own record and is cleared; other contacts reporting to them keep the link to the anonymised row.
+      'reports_to_id', 'do_not_call',
       // On the erased contact, who referred them is part of their own record and is cleared. Other contacts' and accounts'
       // ReferredByContactId pointing at the erased contact stay as links (Account below: LINK), to the anonymised row.
       'referred_by_contact_id'],
@@ -205,7 +208,7 @@ export const PERSON_COLUMNS: Record<string, ColumnClasses> = {
     erased: ['name', 'description', 'next_step', 'custom'],
     kept: { primary_contact_id: LINK },
     notPerson: ['account_id', 'pipeline_id', 'stage_id', 'amount', 'close_date', 'probability', 'forecast_category', 'status', 'stage_entered_at', 'closed_date',
-      'source', 'lost_reason', 'converted_contract_id', 'import_key'],
+      'source', 'lost_reason', 'converted_contract_id', 'import_key', 'type', 'primary_campaign_id', 'expected_revenue'],
   },
   Contract: {
     erased: ['name', 'description'],
@@ -222,9 +225,12 @@ export const PERSON_COLUMNS: Record<string, ColumnClasses> = {
       website: 'The company\'s website.', domain: 'The company\'s email and web domain.',
       billing_street: 'The company\'s billing address.', billing_city: 'The company\'s billing address.', billing_state: 'The company\'s billing address.',
       billing_postal_code: 'The company\'s billing address.', billing_country: 'The company\'s billing address.',
+      shipping_street: 'The company\'s shipping address.', shipping_city: 'The company\'s shipping address.', shipping_state: 'The company\'s shipping address.',
+      shipping_postal_code: 'The company\'s shipping address.', shipping_country: 'The company\'s shipping address.',
+      account_number: 'The firm\'s own number for the company.', site: 'Which location of the company this is.',
       referred_by_contact_id: LINK,
     },
-    notPerson: ['type', 'status', 'industry', 'parent_id', 'import_key', 'merged_into_id'],
+    notPerson: ['type', 'status', 'industry', 'parent_id', 'import_key', 'merged_into_id', 'annual_revenue', 'number_of_employees', 'rating', 'ownership', 'account_source'],
   },
   Send: {
     erased: ['to_address', 'to_phone', 'text_body', 'block_detail', 'dedupe_key'],

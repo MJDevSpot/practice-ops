@@ -64,6 +64,8 @@ export interface ObjectDef {
   read: PermissionKey | null;
   /** Permission to write rows through the record verbs. */
   write: PermissionKey | null;
+  /** Extra permission per record verb, on top of `write`: create, or edit (which also covers delete and undelete). */
+  verbs?: { create: PermissionKey; edit: PermissionKey };
   /** False: only a task-shaped service may write (close snapshots, grants, cost rates, audit). */
   genericWrite?: boolean;
   /** Hidden from describe and the record verbs entirely. */

@@ -3,6 +3,7 @@ import { notFound } from 'next/navigation';
 import { screenCtx } from '@/auth/session';
 import { addDealContactAction, addDealLineAction } from '@/app/(app)/crm/record-actions';
 import { ActionDialog, CreateQuoteButton, QuoteStatusButtons } from '@/components/crm/client';
+import { RecordForm } from '@/components/record-form';
 import { Discussion, Properties, RecordColumns, RelatedList, Section, Timeline } from '@/components/crm/panels';
 import { DealAttributionPanel } from '@/components/reports/deal-attribution-panel';
 import { Button, PageHeader, RecordLink, StatusBadge } from '@/components/ui';
@@ -20,12 +21,13 @@ export default async function DealPage({ params, searchParams }: { params: Promi
   if (!has(ctx, 'crm.view')) notFound();
   const d = await records.get(ctx, 'Deal', id).catch(missing);
   const target = { type: 'Deal' as const, id };
-  const [related, account, primary, stage, units] = await Promise.all([
+  const [related, account, primary, stage, units, campaigns] = await Promise.all([
     crm.quotes.dealRelated(ctx, id).catch(missing),
     d.AccountId ? records.get(ctx, 'Account', d.AccountId as string).catch(() => null) : null,
     d.PrimaryContactId ? records.get(ctx, 'Contact', d.PrimaryContactId as string).catch(() => null) : null,
     d.StageId ? records.get(ctx, 'PipelineStage', d.StageId as string).catch(() => null) : null,
     records.describeObject(ctx, 'ContractLineItem').then((o) => o.fields.find((f) => f.name === 'Unit')?.picklistValues ?? []).catch(() => [] as string[]),
+    has(ctx, 'marketing.view') ? records.query(ctx, 'Campaign', { fields: ['Name'], orderBy: [{ field: 'Name' }], limit: 200 }).then((r) => r.records).catch(() => []) : [],
   ]);
   const manage = has(ctx, 'crm.manageDeals');
   const canPrice = has(ctx, 'money.viewRevenue');
@@ -38,6 +40,15 @@ export default async function DealPage({ params, searchParams }: { params: Promi
         lead={[d.Amount != null ? fmtMoney(Number(d.Amount), true) : null, d.CloseDate ? `closes ${d.CloseDate}` : null].filter(Boolean).join(' · ') || undefined}
         actions={<>
           <StatusBadge status={String(d.Status ?? '')} />
+          {records.canWrite(ctx, 'Deal', 'edit') && <RecordForm kind="update" object="Deal" id={id} title="Edit deal" trigger="Edit" variant="secondary" fields={[
+            { name: 'Name', label: 'Deal name', required: true, default: String(d.Name ?? '') },
+            ...(canPrice ? [{ name: 'Amount', label: 'Amount', type: 'money' as const, default: d.Amount != null ? (Number(d.Amount) / 100).toFixed(2) : undefined, half: true }] : []),
+            { name: 'CloseDate', label: 'Expected close', type: 'date', default: d.CloseDate ? String(d.CloseDate) : undefined, half: true },
+            { name: 'Type', label: 'Type', type: 'select', default: d.Type ? String(d.Type) : undefined, options: ['New business', 'Existing business', 'Renewal'].map((v) => ({ value: v, label: v })), half: true },
+            ...(campaigns.length ? [{ name: 'PrimaryCampaignId', label: 'Primary campaign', type: 'select' as const, default: d.PrimaryCampaignId ? String(d.PrimaryCampaignId) : undefined, options: campaigns.map((c) => ({ value: String(c.Id), label: String(c.Name) })), half: true }] : []),
+            { name: 'NextStep', label: 'Next step', default: d.NextStep ? String(d.NextStep) : undefined },
+            { name: 'Description', label: 'About', type: 'textarea', default: d.Description ? String(d.Description) : undefined },
+          ]} />}
           {won && converted && <Link href={`/contracts/${converted}`}><Button size="sm">Open contract</Button></Link>}
           {won && !converted && manage && <Link href={`/crm/deals/${id}/convert`}><Button size="sm" variant="decision">Convert to contract</Button></Link>}
         </>} />

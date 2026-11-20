@@ -5,7 +5,7 @@ import { ThemeToggle } from '@/components/shell';
 import { Card, cx, EmptyState, PageHeader, ViaAgent } from '@/components/ui';
 import { fmtMoney } from '@/platform/money';
 import { OBJECT_LIST } from '@/platform/objects';
-import { PERMISSIONS, type PermissionKey } from '@/platform/permissions';
+import { GROUP_KEYS, GROUPS, PERMISSIONS, VERB_PERMISSIONS, type GroupKey, type PermissionKey } from '@/platform/permissions';
 import { access, apiKeys, basecamp, core, crm, has, marketing, records, today } from '@/services';
 import { AgentAccessSection } from './agent-access';
 import { ApiKeysSection, type ApiKeyRow } from './api-keys';
@@ -14,7 +14,7 @@ import { CatalogSection, type ProductRow } from './crm-catalog';
 import { ImportSection } from './crm-import';
 import { TwentyImportSection } from './twenty-import';
 import { PipelinesSection, type PipelineRow, type StageRow } from './crm-pipelines';
-import { PermissionToggle, SettingControl } from './controls';
+import { GroupToggle, PermissionToggle, SettingControl } from './controls';
 import { CustomFieldsSection, type CustomFieldRow } from './custom-fields';
 import { MailboxSection, type MailboxRow } from './mailbox';
 import { DomainsSection, type DomainRow } from './mkt-domains';
@@ -149,14 +149,55 @@ async function PeopleTab() {
   return (
     <section>
       <div className="mb-3 flex items-center justify-between">
-        <div><h2 className="text-[19px] text-ink">People and permissions</h2><p className="text-[15px] text-ink-soft">Permissions are granted one at a time. There are no fixed roles. An agent connected through the MCP acts with its user’s grants and nothing more.</p></div>
-        {can && <RecordForm kind="record" object="User" title="Add a person" lead="They start with no permissions. Grant them one at a time below." trigger="Add a person" variant="secondary" fields={[
+        <div><h2 className="text-[19px] text-ink">People and permissions</h2><p className="text-[15px] text-ink-soft">Turn a group on to give someone its standard permissions, then switch single ones off or on. An agent connected through the MCP acts with its user’s permissions and nothing more.</p></div>
+        {can && <RecordForm kind="record" object="User" title="Add a person" lead="They start with no permissions. Turn on a group for them below." trigger="Add a person" variant="secondary" fields={[
           { name: 'FirstName', label: 'First name', required: true, half: true }, { name: 'LastName', label: 'Last name', half: true },
           { name: 'Email', label: 'Email', required: true },
           { name: 'UserType', label: 'Type', type: 'select', required: true, default: 'Employee', options: ['Employee', 'Contractor'].map((v) => ({ value: v, label: v })) },
         ]} />}
       </div>
+      {can && (
+        <div className="mb-6 grid gap-4">
+          {users.filter((u) => u.UserType !== 'System').map((u) => {
+            const held = new Set<string>((u.grants ?? []).map((g: { permission: string }) => g.permission));
+            const on = new Set<GroupKey>(u.groups as GroupKey[]);
+            // Admin holds everything, so inside Admin only the administrative switches are listed; the rest sit in their own groups.
+            const inside = (g: GroupKey) => (g === 'Admin' ? GROUPS.Admin.permissions.filter((p) => GROUP_KEYS.every((o) => o === 'Admin' || !GROUPS[o].permissions.includes(p))) : GROUPS[g].permissions);
+            return (
+              <Card key={u.Id} className="p-5">
+                <h3 className="text-[17px] font-semibold text-ink">{u.Name}</h3>
+                <div className="mt-3 grid gap-3">
+                  {GROUP_KEYS.map((g) => {
+                    const list = inside(g);
+                    const have = list.filter((p) => held.has(p)).length;
+                    const customised = on.has(g) && have !== list.length;
+                    return (
+                      <details key={g} className="rounded-lg border border-rule">
+                        <summary className="flex cursor-pointer items-center gap-3 px-4 py-3">
+                          <GroupToggle user={u.Id} userName={u.Name} group={g} description={GROUPS[g].description} on={on.has(g)} customised={customised} />
+                          <span className="min-w-0 flex-1"><span className="block text-[15px] font-semibold text-ink">{g}</span><span className="block text-[14px] text-ink-soft">{GROUPS[g].description}</span></span>
+                          <span className="shrink-0 text-[13px] text-ink-soft">{on.has(g) ? (customised ? `On, ${have} of ${list.length}` : 'On') : have ? `Off, ${have} of ${list.length} held` : 'Off'}</span>
+                        </summary>
+                        <ul className="grid gap-x-6 gap-y-2 border-t border-rule px-4 py-3 sm:grid-cols-2">
+                          {list.map((p) => (
+                            <li key={p} className="flex items-center gap-2.5 text-[14px] text-ink">
+                              <PermissionToggle user={u.Id} userName={u.Name} permission={p} label={PERMISSIONS[p].label} on={held.has(p)} />
+                              <span className={VERB_PERMISSIONS.has(p) ? 'pl-3 text-ink-soft' : undefined}>{PERMISSIONS[p].label}</span>
+                            </li>
+                          ))}
+                        </ul>
+                      </details>
+                    );
+                  })}
+                </div>
+              </Card>
+            );
+          })}
+        </div>
+      )}
       {!can ? <Denied what="other people’s permissions" /> : (
+        <details>
+          <summary className="mb-3 cursor-pointer text-[15px] font-semibold text-ink">Every permission, person by person</summary>
         <Card className="overflow-x-auto">
           <table className="w-full">
             <thead><tr><th className="th sticky left-0 bg-surface">Permission</th>{users.map((u) => <th key={u.Id} className="th text-center normal-case tracking-normal">{u.Name}</th>)}</tr></thead>
@@ -173,6 +214,7 @@ async function PeopleTab() {
             </tbody>
           </table>
         </Card>
+        </details>
       )}
     </section>
   );

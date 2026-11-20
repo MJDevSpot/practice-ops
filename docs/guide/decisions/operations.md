@@ -280,6 +280,19 @@ These were open when the build session closed on 15 November 2026. Where the cod
 | CI shape | `docs/runbook.md` describes one `check` job that installs, typechecks, lints, tests and builds. | `.github/workflows/ci.yml` now runs a static job and four parallel test shards, with `check` as the gate that passes only when all of them pass. |
 | Database history | The owner moved the database to a paid plan on 2026-11-15. | `docs/runbook.md` still states a 6-hour restore window, the free plan's figure. Whether the window was raised after the upgrade could not be verified from the repository. |
 
+## Permission groups (added 2026-11-19)
+
+The owner asked for permission groups (Admin, Sales, Billing, Marketing, Ops) that can be turned on and off per person, with switches inside each for key actions and for creating and editing records.
+
+| Decision | Alternatives considered | Reason | Decided by |
+| --- | --- | --- | --- |
+| Five fixed groups, with single permissions adjustable per person. | Groups an administrator can create and edit. | Covers what was asked with far less to build and explain. Custom groups can follow if clients ask. | The owner |
+| The individual permission stays the unit every check reads; a group grants and removes a standard set. | A second layer where access is computed from group membership at check time. | Nothing that enforces access had to be rewritten, and a person's access is still one list that can be read and audited. | The build agent |
+| A person is in a group when they hold its core permission; membership is not stored. | A membership table. | A stored membership can drift from what the person can really do. A derived one cannot, and it needed no data migration. | The build agent |
+| Create and edit are separate switches for seven record types, required in addition to the "manage" permission. | Replace "manage" with create and edit permissions. | Additive: every existing check keeps working, and a one-time carry-over gives each holder of "manage" its switches, so nobody's access changed. | The build agent |
+| Marketing keeps one create-and-edit permission. | Per-record switches for emails, campaigns, forms and the rest. | Marketing writes go through service functions, not the generic record layer; splitting them is a larger change for little gain. | The build agent |
+| The company's own system adopts the groups at the same time as the client and demo editions. | Groups only in the demo. | One codebase and one access model to test. | The owner |
+
 ## Questions people ask
 
 **Why does Practice Ops not keep its own ledger?**
